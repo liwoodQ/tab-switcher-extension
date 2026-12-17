@@ -98,20 +98,27 @@ function hideSwitcherOnly() {
   isOverlayVisible = false
 }
 
+// 默认地球图标 SVG (用于 Favicon 失败或缩略图失败时的回退)
+const DEFAULT_ICON =
+  'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iIzY2NiI+PHBhdGggZD0iTTEyIDJDNi40OCAyIDIgNi40OCAyIDEyczQuNDggMTAgMTAgMTAgMTAtNC40OCAxMC0xMFMxNy41MiAyIDEyIDJ6bS0xIDE3LjkzYy0zLjk1LS40OS03LTMuODUtNy03LjkzIDAtLjYyLjA4LTEuMjEuMjEtMS43OUw5IDE1djFjMCAxLjEuOSAyIDIgMnYxLjkzem02LjktMi41NGMtLjI2LS44MS0xLTEuMzktMS45LTEuMzloLTF2LTNjMC0uNTUtLjQ1LTEtMS0xSDh2LTJoMmMuNTUgMCAxLS40NSAxLTFWN2gyYzEuMSAwIDItLjkgMi0ydi0uNDFjMi45MyAxLjE5IDUgNC4wNiA1IDcuNDEgMCAyLjA4LS44IDMuOTctMi4xIDUuMzl6Ii8+PC9zdmc+'
+
+// favicon 只放行 http/https/data:image，避免 javascript: 等危险协议
+function safeIconUrl(url) {
+  if (typeof url !== 'string') return DEFAULT_ICON
+  if (/^(https?:\/\/|data:image\/)/i.test(url)) return url
+  return DEFAULT_ICON
+}
+
 /**
- * 渲染标签页列表
+ * 渲染标签页列表（仅在标签数据变化时调用，构造完整 DOM）
  */
 function renderTabs() {
   const listArea = shadowRoot.getElementById('switcher-list')
   listArea.innerHTML = ''
 
-  // 默认地球图标 SVG (用于 Favicon 失败或缩略图失败时的回退)
-  const defaultIcon =
-    'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iIzY2NiI+PHBhdGggZD0iTTEyIDJDNi40OCAyIDIgNi40OCAyIDEyczQuNDggMTAgMTAgMTAgMTAtNC40OCAxMC0xMFMxNy41MiAyIDEyIDJ6bS0xIDE3LjkzYy0zLjk1LS40OS03LTMuODUtNy03LjkzIDAtLjYyLjA4LTEuMjEuMjEtMS43OUw5IDE1djFjMCAxLjEuOSAyIDIgMnYxLjkzem02LjktMi41NGMtLjI2LS44MS0xLTEuMzktMS45LTEuMzloLTF2LTNjMC0uNTUtLjQ1LTEtMS0xSDh2LTJoMmMuNTUgMCAxLS40NSAxLTFWN2gyYzEuMSAwIDItLjkgMi0ydi0uNDFjMi45MyAxLjE5IDUgNC4wNiA1IDcuNDEgMCAyLjA4LS44IDMuOTctMi4xIDUuMzl6Ii8+PC9zdmc+'
-
-  tabsList.forEach((tab, index) => {
+  tabsList.forEach((tab) => {
     const item = document.createElement('div')
-    item.className = `tab-item ${index === selectedIndex ? 'selected' : ''}`
+    item.className = 'tab-item'
 
     // --- 上半部分：缩略图 ---
     const imgContainer = document.createElement('div')
@@ -119,15 +126,15 @@ function renderTabs() {
 
     if (tab.thumbnail) {
       const img = document.createElement('img')
-      img.src = tab.thumbnail
+      img.src = safeIconUrl(tab.thumbnail)
       imgContainer.appendChild(img)
     } else {
       // 没有截图时显示一个占位背景，中间放一个大图标
       const icon = document.createElement('img')
-      icon.src = tab.favIconUrl || defaultIcon
+      icon.src = safeIconUrl(tab.favIconUrl)
       icon.className = 'tab-favicon-large'
       icon.onerror = () => {
-        icon.src = defaultIcon
+        icon.src = DEFAULT_ICON
       }
       imgContainer.appendChild(icon)
     }
@@ -139,9 +146,9 @@ function renderTabs() {
     // 小 Favicon
     const favicon = document.createElement('img')
     favicon.className = 'tab-favicon-small'
-    favicon.src = tab.favIconUrl || defaultIcon
+    favicon.src = safeIconUrl(tab.favIconUrl)
     favicon.onerror = () => {
-      favicon.src = defaultIcon
+      favicon.src = DEFAULT_ICON
     }
 
     // 标题文本
@@ -157,8 +164,19 @@ function renderTabs() {
     listArea.appendChild(item)
   })
 
-  // 滚动到选中项
-  const selectedEl = listArea.children[selectedIndex]
+  updateSelection()
+}
+
+/**
+ * 只更新选中态与滚动位置，不重建 DOM（方向键高频调用）
+ */
+function updateSelection() {
+  const listArea = shadowRoot.getElementById('switcher-list')
+  const items = listArea.children
+  for (let i = 0; i < items.length; i++) {
+    items[i].classList.toggle('selected', i === selectedIndex)
+  }
+  const selectedEl = items[selectedIndex]
   if (selectedEl) {
     selectedEl.scrollIntoView({block: 'nearest', inline: 'center', behavior: 'smooth'})
   }
@@ -169,8 +187,9 @@ function renderTabs() {
  * @param {number} direction -1 for left, 1 for right
  */
 function moveSelection(direction) {
+  if (tabsList.length === 0) return
   selectedIndex = (selectedIndex + direction + tabsList.length) % tabsList.length
-  renderTabs()
+  updateSelection()
 }
 
 // 当前快捷键配置

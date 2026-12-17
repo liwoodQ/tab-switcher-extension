@@ -4,7 +4,7 @@
   "name": "__MSG_appName__",
   "version": "1.1",
   "description": "__MSG_appDesc__",
-  "permissions": ["tabs", "storage", "activeTab", "scripting", "bookmarks", "history"],
+  "permissions": ["tabs", "storage", "activeTab", "bookmarks", "history"],
   "host_permissions": ["<all_urls>"],
   "background": {
     "service_worker": "background.js"

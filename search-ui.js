@@ -12,6 +12,8 @@ class SearchUI {
     this.container = null
     this.input = null
     this.list = null
+    this.searchTimer = null
+    this.searchRequestId = 0
 
     this.init()
   }
@@ -36,7 +38,7 @@ class SearchUI {
     styleLink.href = chrome.runtime.getURL('search.css')
     this.root.appendChild(styleLink)
 
-    // 构建 HTML 结构
+    // 构建 HTML 结构（静态模板，不含任何不可信数据）
     this.container.innerHTML = `
       <div class="search-header">
         <svg class="search-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -56,9 +58,15 @@ class SearchUI {
   }
 
   bindEvents() {
-    // 输入事件
+    // 输入事件：150ms 防抖，避免每个字符都触发 tabs/bookmarks/history 三次查询
     this.input.addEventListener('input', (e) => {
-      this.handleSearch(e.target.value)
+      const query = e.target.value
+      if (this.searchTimer) clearTimeout(this.searchTimer)
+      if (!query) {
+        this.handleSearch(query)
+        return
+      }
+      this.searchTimer = setTimeout(() => this.handleSearch(query), 150)
     })
 
     // 键盘导航
@@ -96,6 +104,11 @@ class SearchUI {
 
     this.isVisible = false
     this.container.classList.add('hidden')
+    // 清理在途防抖，避免隐藏后仍触发查询
+    if (this.searchTimer) {
+      clearTimeout(this.searchTimer)
+      this.searchTimer = null
+    }
     // 聚焦回主页面
     window.focus()
   }
@@ -109,9 +122,11 @@ class SearchUI {
   }
 
   async loadInitialData() {
-    // 获取当前标签页
+    // 获取当前标签页；递增请求号，使在途的旧 SEARCH 响应失效
+    const requestId = ++this.searchRequestId
     chrome.runtime.sendMessage({action: 'GET_ALL_TABS'}, (response) => {
-      if (response && response.tabs) {
+      if (requestId !== this.searchRequestId || !response) return
+      if (response.tabs) {
         this.renderList(
           response.tabs.map((tab) => ({
             type: 'tab',
@@ -131,8 +146,12 @@ class SearchUI {
       return
     }
 
+    // 防抖期间的过期响应直接丢弃，避免旧结果覆盖新结果
+    const requestId = ++this.searchRequestId
+
     // 搜索标签页和书签
     chrome.runtime.sendMessage({action: 'SEARCH', query}, (response) => {
+      if (requestId !== this.searchRequestId || !response) return
       const results = []
 
       // 1. 如果是 URL，添加打开选项
@@ -225,58 +244,72 @@ class SearchUI {
       const el = document.createElement('div')
       el.className = `search-item ${index === 0 ? 'selected' : ''}`
 
-      // 图标处理
+      // 图标来源：一律本地生成 / 页面自报，不发起第三方请求（Privacy First）
       let iconSrc = item.favIconUrl
-      // 如果是书签或历史记录且没有 favicon (或默认图标)，使用 Google Favicon 服务
       if (
         (item.type === 'bookmark' || item.type === 'history') &&
         (!iconSrc || iconSrc === 'bookmark' || iconSrc === 'history')
       ) {
-        if (item.url) {
-          iconSrc = `https://www.google.com/s2/favicons?domain_url=${encodeURIComponent(item.url)}&sz=32`
-        } else {
-          iconSrc = item.type === 'bookmark' ? this.getBookmarkIcon() : this.getHistoryIcon()
-        }
+        iconSrc = item.type === 'bookmark' ? this.getBookmarkIcon() : this.getHistoryIcon()
       } else if (item.type === 'search-engine') {
         iconSrc = this.getSearchIcon()
       } else if (!iconSrc || iconSrc === 'default') {
         iconSrc = this.getDefaultIcon()
       }
 
-      // 操作文本
-      let actionText = chrome.i18n.getMessage('switchToTab')
-      if (item.type === 'bookmark' || item.type === 'url' || item.type === 'history')
-        actionText = chrome.i18n.getMessage('openLink')
-      if (item.type === 'search-engine') actionText = chrome.i18n.getMessage('searchWeb')
-
-      // 构建内容 HTML
-      let contentHtml = ''
-      if (item.type === 'tab') {
-        // 标签页：只显示标题
-        contentHtml = `<div class="search-item-title">${this.escapeHtml(item.title)}</div>`
-      } else if (item.type === 'search-engine') {
-        // 搜索引擎：仅显示查询词 (标题)
-        contentHtml = `<div class="search-item-title">${this.escapeHtml(item.title)}</div>`
-      } else {
-        // 其他：显示标题 + 弱化 URL
-        contentHtml = `
-          <div class="search-item-title">${this.escapeHtml(item.title)}</div>
-          <div class="search-item-url">${this.escapeHtml(item.url)}</div>
-        `
+      // 用 DOM API 逐个设置，杜绝 innerHTML 属性注入（XSS）
+      const icon = document.createElement('img')
+      icon.className = 'search-item-icon'
+      icon.src = this.safeImageSrc(iconSrc)
+      icon.onerror = () => {
+        icon.src = this.getDefaultIcon()
       }
 
-      el.innerHTML = `
-        <img class="search-item-icon" src="${iconSrc}" onerror="this.src='${this.getDefaultIcon()}'">
-        <div class="search-item-content">
-          ${contentHtml}
-        </div>
-        <div class="search-item-action">
-          <span>${actionText}</span>
-          <svg class="action-arrow" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14 5l7 7m0 0l-7 7m7-7H3"></path>
-          </svg>
-        </div>
-      `
+      const content = document.createElement('div')
+      content.className = 'search-item-content'
+
+      const title = document.createElement('div')
+      title.className = 'search-item-title'
+      title.textContent = item.title
+      content.appendChild(title)
+
+      // 标签页与搜索引擎只显示标题；其余显示标题 + URL
+      if (item.type !== 'tab' && item.type !== 'search-engine') {
+        const urlEl = document.createElement('div')
+        urlEl.className = 'search-item-url'
+        urlEl.textContent = item.url
+        content.appendChild(urlEl)
+      }
+
+      const action = document.createElement('div')
+      action.className = 'search-item-action'
+      const actionText = document.createElement('span')
+      if (item.type === 'search-engine') {
+        actionText.textContent = chrome.i18n.getMessage('searchWeb')
+      } else if (item.type === 'bookmark' || item.type === 'url' || item.type === 'history') {
+        actionText.textContent = chrome.i18n.getMessage('openLink')
+      } else {
+        actionText.textContent = chrome.i18n.getMessage('switchToTab')
+      }
+      action.appendChild(actionText)
+
+      // 静态箭头 SVG：常量内容，用 createElementNS 构建
+      const arrow = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+      arrow.setAttribute('class', 'action-arrow')
+      arrow.setAttribute('fill', 'none')
+      arrow.setAttribute('stroke', 'currentColor')
+      arrow.setAttribute('viewBox', '0 0 24 24')
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+      path.setAttribute('stroke-linecap', 'round')
+      path.setAttribute('stroke-linejoin', 'round')
+      path.setAttribute('stroke-width', '2')
+      path.setAttribute('d', 'M14 5l7 7m0 0l-7 7m7-7H3')
+      arrow.appendChild(path)
+      action.appendChild(arrow)
+
+      el.appendChild(icon)
+      el.appendChild(content)
+      el.appendChild(action)
 
       el.addEventListener('click', () => {
         this.selectedIndex = index
@@ -307,22 +340,17 @@ class SearchUI {
     if (item.type === 'tab') {
       chrome.runtime.sendMessage({action: 'SWITCH_TAB', tabId: item.id})
     } else if (item.type === 'bookmark' || item.type === 'url' || item.type === 'history') {
-      // 检查 URL 是否带协议，如果没有默认加 https
-      let url = item.url
-      if (!/^https?:\/\//i.test(url)) {
-        url = 'https://' + url
-      }
-      window.open(url, '_blank')
+      const url = this.safeUrl(item.url)
+      if (url) window.open(url, '_blank', 'noopener,noreferrer')
     } else if (item.type === 'search-engine') {
-      // 1. 获取配置的搜索引擎 URL (默认 Google)
       chrome.storage.sync.get(['searchEngineUrl'], (result) => {
-        let engineUrl = result.searchEngineUrl || 'https://www.google.com/search?q=%s'
-
-        // 2. 替换占位符
-        const query = item.url // 这里我们将 query 存在了 url 字段
-        const targetUrl = engineUrl.replace('%s', encodeURIComponent(query))
-
-        window.open(targetUrl, '_blank')
+        const engineUrl = result.searchEngineUrl || 'https://www.google.com/search?q=%s'
+        if (!engineUrl.includes('%s')) {
+          console.error('搜索引擎 URL 缺少 %s 占位符')
+          return
+        }
+        const target = this.safeUrl(engineUrl.replace('%s', encodeURIComponent(item.url)))
+        if (target) window.open(target, '_blank', 'noopener,noreferrer')
       })
     }
 
@@ -336,14 +364,29 @@ class SearchUI {
     return false
   }
 
-  escapeHtml(text) {
-    if (!text) return ''
-    return text
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#039;')
+  /** 只放行 http/https；拒绝 javascript:/data:/file: 等危险协议；无协议默认补 https */
+  safeUrl(raw) {
+    if (typeof raw !== 'string' || !raw.trim()) return null
+    let url = raw.trim()
+    if (!/^https?:\/\//i.test(url)) {
+      // 含其他协议头（javascript:/data:/file: 等）一律拒绝
+      if (/^[a-z][a-z0-9+.-]*:/i.test(url)) return null
+      url = 'https://' + url
+    }
+    try {
+      const parsed = new URL(url)
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+      return parsed.href
+    } catch {
+      return null
+    }
+  }
+
+  /** 图片 src 白名单：只放行 http/https/data:image，其余回退内置图标 */
+  safeImageSrc(src) {
+    if (typeof src !== 'string') return this.getDefaultIcon()
+    if (/^(https?:\/\/|data:image\/)/i.test(src)) return src
+    return this.getDefaultIcon()
   }
 
   getDefaultIcon() {

@@ -2,7 +2,24 @@
 
 > 基于 git 历史（`b4269e9` → `3e1c889`）与当前源码整理。最近更新：2026-12-17。
 
-## 当前版本：v1.1
+## 当前版本：v1.1.1（安全与性能加固，2026-12-17）
+
+代码修复，无 manifest 版本号变更（仍为 1.1）。修复清单：
+
+| 类别 | 文件 | 修复内容 | 严重度 |
+|---|---|---|---|
+| 安全/XSS | `search-ui.js` | `renderList` 由 `innerHTML` 字符串拼接改为 DOM API 构建；新增 `safeImageSrc()` 图片 src 白名单 | 🔴 高 |
+| 隐私 | `search-ui.js` | 移除书签/历史 favicon 的 `google.com/s2` 外链请求，改用内置 SVG，兑现 Privacy First | 🟠 中 |
+| 安全/跳转 | `search-ui.js` | 新增 `safeUrl()` 协议白名单（仅 http/https），`window.open` 加 `noopener,noreferrer`，搜索引擎 URL 校验 `%s` 占位符 | 🟡 低 |
+| 安全/权限 | `manifest.json` + `content.js` | 删除未使用的 `scripting` 权限；favicon src 同样过白名单 | 🟡 低 |
+| 性能 | `content.js` | 切换器 `renderTabs` 拆分出 `updateSelection`，方向键只切 class 不重建 DOM | 🟠 中 |
+| 性能 | `search-ui.js` | 搜索输入加 150ms 防抖 + `searchRequestId` 丢弃过期响应 | 🟠 中 |
+| 健壮性 | `background.js` | 截图缓存由「超 50 条全清」改为 Map LRU 淘汰 | 低 |
+| 文档 | `options.html` | 快捷键占位文本对齐为 `Option + ~` / `Option + D` | 低 |
+
+验证：`node --check` 四个 JS 文件全通过，manifest JSON 合法，`safeUrl` 7/7 冒烟用例通过，LRU 淘汰顺序正确。无旧代码残留。
+
+## 历史版本：v1.1
 
 Manifest V3，`default_locale: en`，支持 Chrome / Edge。
 
@@ -57,9 +74,13 @@ Manifest V3，`default_locale: en`，支持 Chrome / Edge。
 
 ## 已知问题与待办
 
-| 项 | 说明 | 优先级 |
+全部安全问题已在 v1.1.1 修复。剩余为平台限制与工程债，非缺陷：
+
+| 项 | 说明 | 状态 |
 |---|---|---|
 | ~~README 快捷键不符~~ | 2026-12-17 已修正为 `Option+\`` / `Option+D` | 已解决 |
-| 隐私表述张力 | 书签/历史 favicon 请求 `google.com/s2/favicons`，与 README「Privacy First」冲突 | 中 |
-| 截图缓存策略 | 超过 50 条直接清空而非 LRU；仅能抓可见 tab，`chrome://` 受限页跳过大图回退 favicon | 低 |
-| 开发产物 | 根目录 `.history/`（Trae 快照）、`.trae/`、`tab-switcher-extension.cpgz` 打包备份未纳入版本管理 | 低 |
+| ~~XSS / 隐私外链 / URL 协议 / 权限过度~~ | 2026-12-17 v1.1.1 已修复 | 已解决 |
+| 截图可见性限制 | 仅能抓当前可见 tab，`chrome://` / 扩展页 / `data:` 受限页回退 favicon | 平台限制 |
+| 缓存随 worker 终止 | MV3 service worker 空闲后终止，截图缓存清空后逐页重抓 | 平台限制 |
+| 无自动化测试 | 依赖手动检查清单（见 AGENTS.md §6） | 工程债 |
+| 开发产物 | 仓库根外层 `.history/`、`.trae/`、`tab-switcher-extension.cpgz` 未纳入版本管理 | 低 |

@@ -43,13 +43,16 @@ Chrome / Edge 的 Manifest V3 扩展，键盘驱动的**标签页切换器 + 全
   新增 action 时两处都要改：`background.js` 的 `onMessage` 与调用方。异步响应必须 `return true`。
 - **存储键**（`chrome.storage.sync`）：`shortcut`（切换器）、`searchShortcut`（搜索面板）、`searchEngineUrl`（默认 `https://www.google.com/search?q=%s`）。content 页监听 `storage.onChanged` 实时更新。
 - **快捷键默认值**：`Option + \`` 切换、`Option + D` 搜索。三处需保持一致：`content.js` 的 `shortcuts`、`options.js` 的 `DEFAULT_*`、`README.md`（已对齐）。
-- **截图**：`captureVisibleTab` 在页面 `complete` 或 tab 激活后 500ms 抓取，jpeg quality 20。缓存上限 50 条，超了直接清空（非 LRU）；只保留当前窗口可见 tab，`chrome://` 等受限页会抛错并被 try/catch 吞掉。
+- **截图**：`captureVisibleTab` 在页面 `complete` 或 tab 激活后 500ms 抓取，jpeg quality 20。缓存用 `Map` 实现 LRU（`cacheScreenshot()`），上限 50 条，淘汰最久未用；只保留当前窗口可见 tab，`chrome://` 等受限页会抛错并被 try/catch 吞掉。
+- **权限**：`host_permissions: <all_urls>` 是 `captureVisibleTab` 截普通网页的硬性要求，**不可删**；`activeTab` 不触发安装警告、保留。勿引入未使用的权限（如 `scripting`）。
 
 ## 5. 项目约定
 
 - 不加构建工具、框架或第三方依赖，保持即载即用。
 - 所有可见文案走 `chrome.i18n.getMessage()`，`en` 与 `zh_CN` 两个 locale 同步维护；新增文案两处都加。
-- 渲染不可信文本（标题、URL、历史项）必须过 `escapeHtml()`，防止注入。
+- 渲染不可信数据（标题、URL、favicon、历史项）一律用 DOM API（`textContent` / `setAttribute` / `createElementNS`），**禁止拼进 `innerHTML`**；图片 src 走 `safeImageSrc()` 白名单，跳转 URL 走 `safeUrl()` 白名单；`window.open` 带 `noopener,noreferrer`。
+- 搜索输入有 150ms 防抖 + `searchRequestId` 丢弃过期响应；新增异步查询须沿用此模式。
+- 搜索面板 UI 全程不发第三方网络请求（书签/历史图标走内置 SVG）；不要引入 favicon 外链服务。
 - 样式改动保持玻璃拟态：`rgba(255,255,255,0.6)` + `backdrop-filter: blur(25px) saturate(180%)` + 白色内描边；选中态用低饱和蓝 `rgba(59,130,246,0.12)`，避免实心高亮。
 - 提交信息用英文短句，形如 `UI Polish: ...` / `Fix ...`。
 
@@ -61,8 +64,8 @@ Chrome / Edge 的 Manifest V3 扩展，键盘驱动的**标签页切换器 + 全
 4. 中英两语言切换后文案不缺失。
 5. `manifest.json` 权限未膨胀；新增 API 有对应 permission。
 
-## 7. 已知差异 / 待办线索
+## 7. 已知限制（非缺陷）
 
-- `options.html` 第 255/270 行的占位文本仍是旧值 `Option + TAB` / `Command + Shift + K`；`options.js` 的 `init()` 会用 storage 值覆盖，不影响运行，仅首次渲染闪烁。
-- 搜索面板的书签/历史 favicon 走 `google.com/s2/favicons`，与 README「Privacy First」表述存在张力；如需严格本地化需替换该请求。
-- 截图缓存是粗暴清空策略，生产可用 LRU。
+- `captureVisibleTab` 只能截当前可见标签页；`chrome://`、扩展页、`data:` 等受限页抛错后回退 favicon 大图，属预期行为。
+- MV3 service worker 会在空闲后终止，截图缓存随之清空；重新激活后逐页重抓。此为平台限制，非内存泄漏。
+- 无自动化测试，改动靠 §6 清单手动验证。

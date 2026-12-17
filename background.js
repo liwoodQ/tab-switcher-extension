@@ -3,8 +3,19 @@
  * 负责管理标签页信息、捕获截图以及处理来自 content script 的消息
  */
 
-// 存储标签页截图的缓存: { tabId: dataUrl }
-const screenshotCache = {}
+// 标签页截图缓存（LRU，最多 50 条）：{ tabId: dataUrl }
+const MAX_SCREENSHOT_CACHE = 50
+const screenshotCache = new Map()
+
+/** 写入截图缓存并淘汰最久未用的条目 */
+function cacheScreenshot(tabId, dataUrl) {
+  // 先删后插，保证最新条目排在 Map 末尾
+  screenshotCache.delete(tabId)
+  screenshotCache.set(tabId, dataUrl)
+  while (screenshotCache.size > MAX_SCREENSHOT_CACHE) {
+    screenshotCache.delete(screenshotCache.keys().next().value)
+  }
+}
 
 /**
  * 获取当前所有标签页信息，并附带截图（如果有）
@@ -22,7 +33,7 @@ async function getAllTabs() {
     favIconUrl: tab.favIconUrl,
     active: tab.active,
     // 如果有缓存的截图，则使用截图，否则前端可以使用默认图标
-    thumbnail: screenshotCache[tab.id] || null,
+    thumbnail: screenshotCache.get(tab.id) || null,
   }))
 }
 
@@ -42,15 +53,7 @@ async function captureCurrentTab() {
     const dataUrl = await chrome.tabs.captureVisibleTab(null, {format: 'jpeg', quality: 20})
 
     if (dataUrl) {
-      screenshotCache[activeTab.id] = dataUrl
-      // 限制缓存大小，防止内存溢出 (简单的策略: 如果超过50个，清空一次)
-      if (Object.keys(screenshotCache).length > 50) {
-        // 简单粗暴清空，实际生产可以使用 LRU
-        // 这里保留当前 activeTab 的
-        const current = screenshotCache[activeTab.id]
-        for (let key in screenshotCache) delete screenshotCache[key]
-        screenshotCache[activeTab.id] = current
-      }
+      cacheScreenshot(activeTab.id, dataUrl)
     }
   } catch (error) {
     console.log('无法捕获截图 (可能是受限页面):', error)
@@ -73,9 +76,7 @@ chrome.tabs.onActivated.addListener((activeInfo) => {
 
 // 监听标签页关闭，清理缓存
 chrome.tabs.onRemoved.addListener((tabId) => {
-  if (screenshotCache[tabId]) {
-    delete screenshotCache[tabId]
-  }
+  screenshotCache.delete(tabId)
 })
 
 // 监听来自 Content Script 的消息
