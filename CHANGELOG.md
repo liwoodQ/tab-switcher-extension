@@ -2,7 +2,14 @@
 
 > 基于 git 历史（`b4269e9` → `3e1c889`）与当前源码整理。最近更新：2026-12-17。
 
-## 当前版本：v1.1.6（搜索框支持内置地址直开：chrome://、edge://、quark:// 等，2026-12-17）
+## 当前版本：v1.1.7（常用内置页面加入搜索匹配，排序倒数第二、网页搜索置底，2026-12-17）
+
+- `search-ui.js` 顶部新增 `INTERNAL_PAGES`：11 条常用内置页（扩展程序、扩展快捷键、设置、历史记录、下载内容、书签管理器、版本信息、实验性功能、密码管理、搜索引擎设置、新标签页），各带中英标题与关键词。
+- 新增 `matchInternalPages()`：按标题/别名/URL 片段 `includes` 匹配，前缀命中优先，最多返回 5 条；中文界面用中文标题（`chrome.i18n.getUILanguage()` 判断 zh）。
+- `handleSearch` 结果顺序改为：URL 直开项（如有）→ 标签页 → 书签 → 历史记录 → **内置页面匹配（倒数第二）** → **网页搜索（固定最后）**；原"Web 搜索插索引 1"逻辑移除。内置页结果与已出现的 `internal-url` URL 去重。
+- `renderList`：`internal-url` 且标题与 URL 不同时，补显示 URL 第二行（标题即 URL 的直开项仍只显示一行）。
+
+## 历史版本：v1.1.6（搜索框支持内置地址直开：chrome://、edge://、quark:// 等，2026-12-17）
 
 - 限制说明：Chromium 无 API 读取/枚举浏览器内置页面与私有 scheme 映射（Quark 等分支的 `quark://` 为编译期硬编码），无法自动发现，只能支持用户输入后打开。
 - `search-ui.js`：新增 `isInternalUrl()`（`scheme://` 非 http/https、`about:xxx`；排除 `javascript:/data:/file:/blob:/vbscript:/filesystem:`）；`handleSearch` 命中时生成 `internal-url` 项（优先于普通 URL 项）；`renderList` 该项只显标题、动作文案 Open。

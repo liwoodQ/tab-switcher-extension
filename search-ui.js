@@ -3,6 +3,21 @@
  * 负责渲染搜索框、处理输入和列表展示
  */
 
+// 常用浏览器内置页面（chrome:// 地址；分支浏览器直开失败时由 aliasInternalUrl 按前缀重试）
+const INTERNAL_PAGES = [
+  {url: 'chrome://extensions', zh: '扩展程序', en: 'Extensions', keywords: ['extensions', 'ext', '扩展', '扩展程序', '插件']},
+  {url: 'chrome://extensions/shortcuts', zh: '扩展快捷键', en: 'Extension shortcuts', keywords: ['shortcuts', 'keyboard shortcuts', '扩展快捷键', '快捷键']},
+  {url: 'chrome://settings', zh: '设置', en: 'Settings', keywords: ['settings', '设置']},
+  {url: 'chrome://history', zh: '历史记录', en: 'History', keywords: ['history', '历史', '历史记录']},
+  {url: 'chrome://downloads', zh: '下载内容', en: 'Downloads', keywords: ['downloads', '下载']},
+  {url: 'chrome://bookmarks', zh: '书签管理器', en: 'Bookmarks', keywords: ['bookmarks', '书签', '书签管理']},
+  {url: 'chrome://version', zh: '版本信息', en: 'Version', keywords: ['version', '版本', '版本信息']},
+  {url: 'chrome://flags', zh: '实验性功能', en: 'Flags', keywords: ['flags', '实验', '实验性功能']},
+  {url: 'chrome://settings/passwords', zh: '密码管理', en: 'Passwords', keywords: ['passwords', 'password', '密码', '密码管理']},
+  {url: 'chrome://settings/searchEngines', zh: '搜索引擎设置', en: 'Search engines', keywords: ['search engines', 'searchengines', '搜索引擎', '搜索引擎设置']},
+  {url: 'chrome://newtab', zh: '新标签页', en: 'New Tab', keywords: ['newtab', 'new tab', '新标签页']},
+]
+
 class SearchUI {
   constructor(root) {
     this.root = root
@@ -229,22 +244,22 @@ class SearchUI {
         )
       }
 
-      // 5. 始终添加搜索引擎选项 (如果有查询词)
+      // 5. 常用内置页面匹配（倒数第二，位于所有常规结果之后、网页搜索之前）
       if (query.trim()) {
-        const searchItem = {
+        const seenUrls = new Set(results.filter((r) => r.type === 'internal-url').map((r) => r.url))
+        for (const item of this.matchInternalPages(query)) {
+          if (!seenUrls.has(item.url)) results.push(item)
+        }
+      }
+
+      // 6. 网页搜索固定排在最后
+      if (query.trim()) {
+        results.push({
           type: 'search-engine',
           title: query, // 仅显示查询词
           url: query,
           favIconUrl: 'search',
-        }
-
-        // 如果有结果，插入到第二位 (索引1)
-        if (results.length > 0) {
-          results.splice(1, 0, searchItem)
-        } else {
-          // 如果没有结果，作为第一位
-          results.push(searchItem)
-        }
+        })
       }
 
       this.renderList(results)
@@ -299,8 +314,12 @@ class SearchUI {
       title.textContent = item.title
       content.appendChild(title)
 
-      // 标签页、搜索引擎与内置地址只显示标题；其余显示标题 + URL
-      if (item.type !== 'tab' && item.type !== 'search-engine' && item.type !== 'internal-url') {
+      // 标签页/搜索引擎只显示标题；内置地址在标题与 URL 不同时附带 URL；其余显示标题 + URL
+      if (
+        item.type !== 'tab' &&
+        item.type !== 'search-engine' &&
+        (item.type !== 'internal-url' || item.title !== item.url)
+      ) {
         const urlEl = document.createElement('div')
         urlEl.className = 'search-item-url'
         urlEl.textContent = item.url
@@ -404,6 +423,30 @@ class SearchUI {
     if (/^https?:\/\//i.test(s)) return false // http(s) 走普通 URL 分支
     if (/^(javascript|data|file|blob|vbscript|filesystem):/i.test(s)) return false
     return /^[a-z][a-z0-9+.-]*:\/\//i.test(s) || /^about:[a-z]/i.test(s)
+  }
+
+  /** 匹配常用内置页面：按标题/别名/URL 片段，前缀命中优先，最多 5 条 */
+  matchInternalPages(query) {
+    const q = query.trim().toLowerCase()
+    if (!q) return []
+    const uiLang = (chrome.i18n.getUILanguage ? chrome.i18n.getUILanguage() : navigator.language || '').toLowerCase()
+    const isZh = uiLang.startsWith('zh')
+
+    const hits = []
+    for (const page of INTERNAL_PAGES) {
+      const title = isZh ? page.zh : page.en
+      const fields = [page.url, page.zh, page.en, ...page.keywords].map((s) => s.toLowerCase())
+      if (!fields.some((f) => f.includes(q))) continue
+      hits.push({page, title, prefix: fields.some((f) => f.startsWith(q))})
+    }
+    hits.sort((a, b) => Number(b.prefix) - Number(a.prefix))
+
+    return hits.slice(0, 5).map(({page, title}) => ({
+      type: 'internal-url',
+      title,
+      url: page.url,
+      favIconUrl: 'default',
+    }))
   }
 
   /**
