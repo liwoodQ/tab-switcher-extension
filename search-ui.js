@@ -205,7 +205,15 @@ class SearchUI {
         })
       }
 
-      // 2. 标签页结果
+      // 2. 常用内置页面匹配（优先级高于标签页）
+      if (query.trim()) {
+        const seenUrls = new Set(results.filter((r) => r.type === 'internal-url').map((r) => r.url))
+        for (const item of this.matchInternalPages(query)) {
+          if (!seenUrls.has(item.url)) results.push(item)
+        }
+      }
+
+      // 3. 标签页结果
       if (response.tabs) {
         results.push(
           ...response.tabs.map((tab) => ({
@@ -218,7 +226,7 @@ class SearchUI {
         )
       }
 
-      // 3. 书签结果
+      // 4. 书签结果
       if (response.bookmarks) {
         results.push(
           ...response.bookmarks.map((bm) => ({
@@ -231,7 +239,7 @@ class SearchUI {
         )
       }
 
-      // 4. 历史记录结果
+      // 5. 历史记录结果
       if (response.history) {
         results.push(
           ...response.history.map((h) => ({
@@ -242,14 +250,6 @@ class SearchUI {
             favIconUrl: 'history', // 使用历史记录图标
           })),
         )
-      }
-
-      // 5. 常用内置页面匹配（倒数第二，位于所有常规结果之后、网页搜索之前）
-      if (query.trim()) {
-        const seenUrls = new Set(results.filter((r) => r.type === 'internal-url').map((r) => r.url))
-        for (const item of this.matchInternalPages(query)) {
-          if (!seenUrls.has(item.url)) results.push(item)
-        }
       }
 
       // 6. 网页搜索固定排在最后
