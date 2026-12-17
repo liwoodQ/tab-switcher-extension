@@ -33,6 +33,19 @@ function isLegacyDefault(value, legacy) {
   )
 }
 
+/** 存储里的快捷键必须是完整形状，否则忽略（防浏览器 sync 数据缺失字段导致崩溃） */
+function isValidShortcut(value) {
+  return (
+    !!value &&
+    typeof value === 'object' &&
+    Array.isArray(value.modifiers) &&
+    typeof value.key === 'string' &&
+    value.key.length > 0 &&
+    typeof value.code === 'string' &&
+    value.code.length > 0
+  )
+}
+
 // 状态
 let shortcuts = {
   tab: {...DEFAULT_TAB_SHORTCUT},
@@ -77,10 +90,10 @@ const searchEngineUrlInput = document.getElementById('search-engine-url')
 function init() {
   applyI18n()
   chrome.storage.sync.get(['shortcut', 'searchShortcut', 'searchEngineUrl'], (result) => {
-    if (result.shortcut && !isLegacyDefault(result.shortcut, LEGACY_TAB_SHORTCUT)) {
+    if (isValidShortcut(result.shortcut) && !isLegacyDefault(result.shortcut, LEGACY_TAB_SHORTCUT)) {
       shortcuts.tab = result.shortcut
     }
-    if (result.searchShortcut && !isLegacyDefault(result.searchShortcut, LEGACY_SEARCH_SHORTCUT)) {
+    if (isValidShortcut(result.searchShortcut) && !isLegacyDefault(result.searchShortcut, LEGACY_SEARCH_SHORTCUT)) {
       shortcuts.search = result.searchShortcut
     }
     if (result.searchEngineUrl) {

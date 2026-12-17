@@ -65,6 +65,7 @@ Chrome / Edge 的 Manifest V3 扩展，键盘驱动的**标签页切换器 + 全
 - 搜索输入有 150ms 防抖 + `searchRequestId` 丢弃过期响应；新增异步查询须沿用此模式。
 - 搜索面板 UI 全程不发第三方网络请求（书签/历史图标走内置 SVG）；不要引入 favicon 外链服务。
 - 样式改动保持玻璃拟态：`rgba(255,255,255,0.6)` + `backdrop-filter: blur(25px) saturate(180%)` + 白色内描边；选中态用低饱和蓝 `rgba(59,130,246,0.12)`，避免实心高亮。
+- content script 入口（`handleKeydown`、`keyup`、`initOverlay`、`initSearchUI`）先调 `isExtensionAlive()`；扩展重载后旧页面的旧 content script 的 `chrome.*` 会抛 `Extension context invalidated`，静默退出即可。`storage.sync` 读到的 `shortcut`/`searchShortcut` 必须过 `isValidShortcut()`（缺 key/code/modifiers 则回退默认）；`isShortcutMatch` 对 `event.key`/`event.code`/config 字段做字符串类型保护，不得直接 `.toLowerCase()`。
 - 提交信息用英文短句，形如 `UI Polish: ...` / `Fix ...`。
 
 ## 6. 改动后检查清单

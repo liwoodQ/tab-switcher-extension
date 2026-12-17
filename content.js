@@ -10,11 +10,20 @@ let selectedIndex = 0
 let overlayElement = null
 let shadowRoot = null
 
+/** 扩展被重载/禁用/卸载后，旧页面里的 content script 上下文失效，调用 chrome.* 会抛 "Extension context invalidated" */
+function isExtensionAlive() {
+  try {
+    return !!(typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id)
+  } catch {
+    return false
+  }
+}
+
 /**
  * 初始化 Overlay 容器 (Shadow DOM)
  */
 function initOverlay() {
-  if (overlayElement) return
+  if (overlayElement || !isExtensionAlive()) return
 
   overlayElement = document.createElement('div')
   overlayElement.id = 'quick-tab-switcher-host'
@@ -227,6 +236,19 @@ function isLegacyDefault(value, legacy) {
   )
 }
 
+/** 存储里的快捷键必须是完整形状，否则忽略（防浏览器 sync 数据缺失字段导致后续崩溃） */
+function isValidShortcut(value) {
+  return (
+    !!value &&
+    typeof value === 'object' &&
+    Array.isArray(value.modifiers) &&
+    typeof value.key === 'string' &&
+    value.key.length > 0 &&
+    typeof value.code === 'string' &&
+    value.code.length > 0
+  )
+}
+
 // 当前快捷键配置
 let shortcuts = {
   tab: {...DEFAULT_TAB_SHORTCUT},
@@ -235,10 +257,10 @@ let shortcuts = {
 
 // 初始化时读取配置
 chrome.storage.sync.get(['shortcut', 'searchShortcut'], (result) => {
-  if (result.shortcut && !isLegacyDefault(result.shortcut, LEGACY_TAB_SHORTCUT)) {
+  if (isValidShortcut(result.shortcut) && !isLegacyDefault(result.shortcut, LEGACY_TAB_SHORTCUT)) {
     shortcuts.tab = result.shortcut
   }
-  if (result.searchShortcut && !isLegacyDefault(result.searchShortcut, LEGACY_SEARCH_SHORTCUT)) {
+  if (isValidShortcut(result.searchShortcut) && !isLegacyDefault(result.searchShortcut, LEGACY_SEARCH_SHORTCUT)) {
     shortcuts.search = result.searchShortcut
   }
 })
@@ -248,11 +270,13 @@ chrome.storage.onChanged.addListener((changes, namespace) => {
   if (namespace === 'sync') {
     if (changes.shortcut) {
       const v = changes.shortcut.newValue
-      shortcuts.tab = !v || isLegacyDefault(v, LEGACY_TAB_SHORTCUT) ? {...DEFAULT_TAB_SHORTCUT} : v
+      shortcuts.tab =
+        isValidShortcut(v) && !isLegacyDefault(v, LEGACY_TAB_SHORTCUT) ? v : {...DEFAULT_TAB_SHORTCUT}
     }
     if (changes.searchShortcut) {
       const v = changes.searchShortcut.newValue
-      shortcuts.search = !v || isLegacyDefault(v, LEGACY_SEARCH_SHORTCUT) ? {...DEFAULT_SEARCH_SHORTCUT} : v
+      shortcuts.search =
+        isValidShortcut(v) && !isLegacyDefault(v, LEGACY_SEARCH_SHORTCUT) ? v : {...DEFAULT_SEARCH_SHORTCUT}
     }
   }
 })
@@ -263,16 +287,24 @@ chrome.storage.onChanged.addListener((changes, namespace) => {
  * @param {Object} shortcutConfig
  */
 function isShortcutMatch(event, shortcutConfig) {
-  // 检查按键是否匹配 (兼容 code 和 key)
-  // 注意：对于字母键，event.key 可能是 'k' 或 'K'，取决于 Shift 状态，这里做不区分大小写比较更稳妥，或者依赖 code
-  const keyMatch = event.code === shortcutConfig.code || event.key.toLowerCase() === shortcutConfig.key.toLowerCase()
+  if (!shortcutConfig || typeof shortcutConfig !== 'object') return false
+  const modifiers = Array.isArray(shortcutConfig.modifiers) ? shortcutConfig.modifiers : []
+  const eventCode = typeof event.code === 'string' ? event.code : ''
+  const eventKey = typeof event.key === 'string' ? event.key : ''
+  const configCode = typeof shortcutConfig.code === 'string' ? shortcutConfig.code : ''
+  const configKey = typeof shortcutConfig.key === 'string' ? shortcutConfig.key : ''
+
+  // 兼容 code 与 key：只有两边都是非空字符串才比较，避免 undefined.toLowerCase() 抛错
+  const keyMatch =
+    (eventCode && configCode && eventCode === configCode) ||
+    (eventKey && configKey && eventKey.toLowerCase() === configKey.toLowerCase())
   if (!keyMatch) return false
 
   // 检查修饰键
-  const hasMeta = shortcutConfig.modifiers.includes('metaKey')
-  const hasCtrl = shortcutConfig.modifiers.includes('ctrlKey')
-  const hasAlt = shortcutConfig.modifiers.includes('altKey')
-  const hasShift = shortcutConfig.modifiers.includes('shiftKey')
+  const hasMeta = modifiers.includes('metaKey')
+  const hasCtrl = modifiers.includes('ctrlKey')
+  const hasAlt = modifiers.includes('altKey')
+  const hasShift = modifiers.includes('shiftKey')
 
   return (
     event.metaKey === hasMeta && event.ctrlKey === hasCtrl && event.altKey === hasAlt && event.shiftKey === hasShift
@@ -281,6 +313,7 @@ function isShortcutMatch(event, shortcutConfig) {
 
 // 监听键盘事件（capture 阶段：先于页面自身监听器执行，可靠拦截 Cmd+D 等浏览器默认行为）
 function handleKeydown(event) {
+  if (!isExtensionAlive()) return
   // 1. 检查标签页切换快捷键
   if (isShortcutMatch(event, shortcuts.tab)) {
     event.preventDefault()
@@ -320,6 +353,7 @@ function handleKeydown(event) {
 document.addEventListener('keydown', handleKeydown, true)
 
 document.addEventListener('keyup', (event) => {
+  if (!isExtensionAlive()) return
   if (isOverlayVisible) {
     // 检查是否释放了必要的修饰键 (仅针对标签页切换)
     // 如果配置中包含某个修饰键，且该修饰键被释放，则触发切换
@@ -347,6 +381,7 @@ function toggleSearchUI() {
 }
 
 function initSearchUI() {
+  if (!isExtensionAlive()) return
   if (!searchUI) {
     if (typeof SearchUI === 'undefined') {
       console.error('SearchUI class not found. Make sure search-ui.js is loaded.')

@@ -2,7 +2,14 @@
 
 > 基于 git 历史（`b4269e9` → `3e1c889`）与当前源码整理。最近更新：2026-12-17。
 
-## 当前版本：v1.1.8（内置页面匹配优先级提到标签页前，2026-12-17）
+## 当前版本：v1.1.9（修复 Vivaldi 报错：isShortcutMatch TypeError + 扩展上下文失效，2026-12-17）
+
+- `content.js` `isShortcutMatch()`：`event.key` / `event.code` / `shortcutConfig.{key,code,modifiers}` 均先做类型保护，只有非空字符串才 `.toLowerCase()` / 比较；畸形配置/空事件返回 `false`，不再抛 `Cannot read properties of undefined (reading 'toLowerCase')`。
+- `content.js` 新增 `isValidShortcut()`：`storage.sync` 的 `shortcut`/`searchShortcut`（首次读取 + `onChanged`）必须为 `{modifiers: [], key: non-empty string, code: non-empty string}`，否则回退默认；`options.js` 同步校验（防坏数据在 `formatShortcut` 崩）。
+- `content.js` 新增 `isExtensionAlive()`（检查 `chrome.runtime.id`）；`handleKeydown`、`keyup`、`initOverlay`、`initSearchUI` 入口检查，扩展重载/禁用后旧页面的旧脚本不再抛 `Uncaught Error: Extension context invalidated`（原 `content.js:28` 的 `chrome.runtime.getURL`）。
+- 验证：4 个 JS `node --check` 通过；冒烟覆盖 `event.key` 缺失、config 缺 `key`、config 为 undefined、空事件、正常 `Cmd+D`。
+
+## 历史版本：v1.1.8（内置页面匹配优先级提到标签页前，2026-12-17）
 
 - `search-ui.js` `handleSearch` 重排：`URL 直开项 → 内置页面匹配 → 标签页 → 书签 → 历史记录 → 网页搜索（仍固定最后）`。
 - 其余逻辑不变（`matchInternalPages()` 去重、最多 5 条、前缀命中优先）。
