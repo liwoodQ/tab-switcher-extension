@@ -1,0 +1,68 @@
+# AGENTS.md — Tab Switcher & Search 扩展
+
+给后续 AI agent 的项目指引。动代码前先读这份，改完对照末尾检查清单过一遍。
+
+## 1. 项目定位
+
+Chrome / Edge 的 Manifest V3 扩展，键盘驱动的**标签页切换器 + 全能搜索面板**。纯原生 JS，无构建步骤、无依赖、无 npm。搜索在本地完成，只有用户主动触发联网搜索时才发外部请求。
+
+当前版本：**v1.1**（见 manifest.json）。仓库根就是本目录，`main` 分支，已同步 `origin/main`。
+
+## 2. 加载与调试
+
+1. `chrome://extensions` → 打开「开发者模式」→「加载已解压的扩展程序」→ 选本目录。
+2. 改 JS/CSS 后，回到扩展页点该扩展的**重新加载**按钮，再刷新测试页面（content script 不会热更新）。
+3. 后台日志：扩展页点「Service Worker」打开 DevTools；前端日志在普通页面控制台。
+4. 没有自动测试。改动靠手动验证：切换器浮层、搜索面板、设置页三条路径各走一遍。
+
+## 3. 文件职责
+
+| 文件 | 作用 |
+|---|---|
+| `manifest.json` | MV3 配置；权限、content script 注入、web accessible 资源、options 页 |
+| `background.js` | Service Worker：标签页查询、截图缓存、综合搜索、切 tab；**所有 chrome.* 敏感 API 都在这里** |
+| `content.js` | 注入每个页面：快捷键监听、切换器浮层（closed Shadow DOM）、搜索面板入口 |
+| `search-ui.js` | `SearchUI` 类：搜索框渲染、结果列表、键盘导航、执行动作 |
+| `options.html` / `options.js` | 设置页：快捷键录制、搜索引擎 URL、i18n |
+| `style.css` / `search.css` | 两套 UI 样式，玻璃拟态风格 |
+| `_locales/{en,zh_CN}/messages.json` | 国际化文案，`manifest.default_locale = en` |
+| `icon*.png` / `*.svg` / `fix_icons.py` / `convert_icons.html` | 图标生成与转换工具 |
+
+## 4. 架构要点
+
+- **UI 隔离**：切换器用 `attachShadow({mode: 'closed'})`，样式通过 `<link>` 引 `chrome.runtime.getURL('style.css')`；搜索面板则直接挂在 `document.body`，引 `search.css`。两套机制不同，别混用。
+- **消息协议**（content → background，均为 `chrome.runtime.sendMessage`）：
+
+  | action | 返回 | 用途 |
+  |---|---|---|
+  | `GET_TABS` | `{tabs}`（含 screenshot 缩略图、favicon、active） | 打开切换器 |
+  | `GET_ALL_TABS` | `{tabs}` | 搜索面板初始数据 |
+  | `SEARCH` | `{tabs, bookmarks, history}` 各最多 5 条 | 综合搜索，URL 去重 |
+  | `SWITCH_TAB` | `{success}` | 切 tab，跨窗口时聚焦窗口 |
+
+  新增 action 时两处都要改：`background.js` 的 `onMessage` 与调用方。异步响应必须 `return true`。
+- **存储键**（`chrome.storage.sync`）：`shortcut`（切换器）、`searchShortcut`（搜索面板）、`searchEngineUrl`（默认 `https://www.google.com/search?q=%s`）。content 页监听 `storage.onChanged` 实时更新。
+- **快捷键默认值**：`Option + \`` 切换、`Option + D` 搜索。三处需保持一致：`content.js` 的 `shortcuts`、`options.js` 的 `DEFAULT_*`、`README.md`（已对齐）。
+- **截图**：`captureVisibleTab` 在页面 `complete` 或 tab 激活后 500ms 抓取，jpeg quality 20。缓存上限 50 条，超了直接清空（非 LRU）；只保留当前窗口可见 tab，`chrome://` 等受限页会抛错并被 try/catch 吞掉。
+
+## 5. 项目约定
+
+- 不加构建工具、框架或第三方依赖，保持即载即用。
+- 所有可见文案走 `chrome.i18n.getMessage()`，`en` 与 `zh_CN` 两个 locale 同步维护；新增文案两处都加。
+- 渲染不可信文本（标题、URL、历史项）必须过 `escapeHtml()`，防止注入。
+- 样式改动保持玻璃拟态：`rgba(255,255,255,0.6)` + `backdrop-filter: blur(25px) saturate(180%)` + 白色内描边；选中态用低饱和蓝 `rgba(59,130,246,0.12)`，避免实心高亮。
+- 提交信息用英文短句，形如 `UI Polish: ...` / `Fix ...`。
+
+## 6. 改动后检查清单
+
+1. 切换器：快捷键唤出 → 方向键选 → 松开修饰键切 tab，`Escape` 取消。
+2. 搜索：空查询列出 tab；输入后按标签/书签/ history/联网分组出现；方向键 + Enter 执行。
+3. 设置页：录制快捷键 → 保存 → 重开页面确认生效；搜索引擎 `%s` 占位符可用。
+4. 中英两语言切换后文案不缺失。
+5. `manifest.json` 权限未膨胀；新增 API 有对应 permission。
+
+## 7. 已知差异 / 待办线索
+
+- `options.html` 第 255/270 行的占位文本仍是旧值 `Option + TAB` / `Command + Shift + K`；`options.js` 的 `init()` 会用 storage 值覆盖，不影响运行，仅首次渲染闪烁。
+- 搜索面板的书签/历史 favicon 走 `google.com/s2/favicons`，与 README「Privacy First」表述存在张力；如需严格本地化需替换该请求。
+- 截图缓存是粗暴清空策略，生产可用 LRU。

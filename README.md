@@ -6,8 +6,8 @@ A powerful, keyboard-centric Chrome extension that combines efficient tab switch
 
 ## Features
 
-- **Quick Tab Switching**: Press `Option + TAB` (customizable) to view and switch between open tabs with a visual preview.
-- **Universal Search**: Press `Command + Shift + K` (customizable) to open the all-in-one search panel.
+- **Quick Tab Switching**: Press ``Option + ` `` (customizable) to view and switch between open tabs with a visual preview.
+- **Universal Search**: Press `Option + D` (customizable) to open the all-in-one search panel.
   - Search open **Tabs**
   - Search **Bookmarks**
   - Search Browsing **History**
@@ -26,8 +26,8 @@ A powerful, keyboard-centric Chrome extension that combines efficient tab switch
 
 ## Usage
 
-- **Switch Tabs**: `Option + Tab` (Default) -> Use Arrow keys to select -> Release keys or Press Enter.
-- **Search**: `Command + Shift + K` (Default) -> Type query -> Select result -> Enter.
+- **Switch Tabs**: ``Option + ` `` (Default) -> Use Arrow keys to select -> Release keys or Press Enter.
+- **Search**: `Option + D` (Default) -> Type query -> Select result -> Enter.
 
 ## License
 
