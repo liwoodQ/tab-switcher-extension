@@ -3,19 +3,34 @@
  * 处理快捷键的录制和保存
  */
 
-// 默认快捷键配置
+// 默认快捷键配置：Command + E 切换、Command + D 搜索
 const DEFAULT_TAB_SHORTCUT = {
-  modifiers: ['altKey'],
-  key: 'Backquote',
-  code: 'Backquote',
-  display: 'Option + ~',
+  modifiers: ['metaKey'],
+  key: 'e',
+  code: 'KeyE',
+  display: 'Command + E',
 }
 
 const DEFAULT_SEARCH_SHORTCUT = {
-  modifiers: ['altKey'],
+  modifiers: ['metaKey'],
   key: 'd',
   code: 'KeyD',
-  display: 'Option + D',
+  display: 'Command + D',
+}
+
+// 旧版默认值（Option+` / Option+D）：仅当存储值与此完全一致时视为未自定义，按新默认处理
+const LEGACY_TAB_SHORTCUT = {modifiers: ['altKey'], key: 'Backquote', code: 'Backquote'}
+const LEGACY_SEARCH_SHORTCUT = {modifiers: ['altKey'], key: 'd', code: 'KeyD'}
+
+function isLegacyDefault(value, legacy) {
+  return (
+    !!value &&
+    value.code === legacy.code &&
+    value.key === legacy.key &&
+    Array.isArray(value.modifiers) &&
+    value.modifiers.length === legacy.modifiers.length &&
+    value.modifiers.every((m, i) => m === legacy.modifiers[i])
+  )
 }
 
 // 状态
@@ -62,10 +77,10 @@ const searchEngineUrlInput = document.getElementById('search-engine-url')
 function init() {
   applyI18n()
   chrome.storage.sync.get(['shortcut', 'searchShortcut', 'searchEngineUrl'], (result) => {
-    if (result.shortcut) {
+    if (result.shortcut && !isLegacyDefault(result.shortcut, LEGACY_TAB_SHORTCUT)) {
       shortcuts.tab = result.shortcut
     }
-    if (result.searchShortcut) {
+    if (result.searchShortcut && !isLegacyDefault(result.searchShortcut, LEGACY_SEARCH_SHORTCUT)) {
       shortcuts.search = result.searchShortcut
     }
     if (result.searchEngineUrl) {

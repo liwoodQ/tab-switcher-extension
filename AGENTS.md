@@ -42,7 +42,7 @@ Chrome / Edge 的 Manifest V3 扩展，键盘驱动的**标签页切换器 + 全
 
   新增 action 时两处都要改：`background.js` 的 `onMessage` 与调用方。异步响应必须 `return true`。
 - **存储键**（`chrome.storage.sync`）：`shortcut`（切换器）、`searchShortcut`（搜索面板）、`searchEngineUrl`（默认 `https://www.google.com/search?q=%s`）。content 页监听 `storage.onChanged` 实时更新。
-- **快捷键默认值**：`Option + \`` 切换、`Option + D` 搜索。三处需保持一致：`content.js` 的 `shortcuts`、`options.js` 的 `DEFAULT_*`、`README.md`（已对齐）。
+- **快捷键默认值**：`Command + E` 切换、`Command + D` 搜索。三处需保持一致：`content.js` 的 `DEFAULT_*`、`options.js` 的 `DEFAULT_*`、`README.md`。`keydown` 监听在 **capture 阶段**（`addEventListener('keydown', fn, true)`）——`Cmd+D` 是 Chrome「添加书签」快捷键，必须 capture + `preventDefault()` 才能拦截。受限页（`chrome://`、Web Store）不注入 content script，快捷键不生效。旧默认值（Option+` / Option+D）存储会被 `isLegacyDefault()` 判定为未自定义并迁移到新默认，用户自定义值不受影响。
 - **截图**：`captureVisibleTab` 在页面 `complete` 或 tab 激活后 500ms 抓取，jpeg quality 20。缓存用 `Map` 实现 LRU（`cacheScreenshot()`），上限 50 条，淘汰最久未用；只保留当前窗口可见 tab，`chrome://` 等受限页会抛错并被 try/catch 吞掉。
 - **权限**：`host_permissions: <all_urls>` 是 `captureVisibleTab` 截普通网页的硬性要求，**不可删**；`activeTab` 不触发安装警告、保留。勿引入未使用的权限（如 `scripting`）。
 

@@ -2,7 +2,19 @@
 
 > 基于 git 历史（`b4269e9` → `3e1c889`）与当前源码整理。最近更新：2026-12-17。
 
-## 当前版本：v1.1.1（安全与性能加固，2026-12-17）
+## 当前版本：v1.1.2（默认快捷键改为 Command+E / Command+D，2026-12-17）
+
+| 功能 | 默认值 | 配置键 |
+|---|---|---|
+| 唤出标签切换器 | `Command + E` | `shortcut` |
+| 唤出搜索面板 | `Command + D` | `searchShortcut` |
+
+- `keydown` 监听升到 **capture 阶段**：`Cmd+D` 在普通网页可覆盖 Chrome「添加书签」默认行为（`preventDefault()`），`Cmd+E` 同理。
+- 限制：`chrome://`、Chrome Web Store 等不注入 content script 的受限页，`Cmd+D` 仍走原生书签行为。
+- 存储迁移：旧默认（`Option + \`` / `Option + D`）经 `isLegacyDefault()` 判定为未自定义，自动改用新默认；用户自定义值保留。
+- 改动文件：`content.js`、`options.js`、`options.html`、`README.md`、`AGENTS.md`。
+
+## 历史版本：v1.1.1（安全与性能加固，2026-12-17）
 
 代码修复，无 manifest 版本号变更（仍为 1.1）。修复清单：
 
@@ -39,10 +51,10 @@ Manifest V3，`default_locale: en`，支持 Chrome / Edge。
 
 | 功能 | 默认值 | 配置键 |
 |---|---|---|
-| 唤出标签切换器 | `Option + \`` | `shortcut` |
-| 唤出搜索面板 | `Option + D` | `searchShortcut` |
+| 唤出标签切换器 | `Command + E` | `shortcut` |
+| 唤出搜索面板 | `Command + D` | `searchShortcut` |
 
-> `README.md` 已于 2026-12-17 修正为与源码一致；`options.html` 的占位文本仍是旧值（不影响运行）。
+> 快捷键默认值在 v1.1.2 由 `Option + \`` / `Option + D` 改为上表值；`README.md`、`options.html` 同步。
 
 ## 改动历史
 
@@ -78,8 +90,9 @@ Manifest V3，`default_locale: en`，支持 Chrome / Edge。
 
 | 项 | 说明 | 状态 |
 |---|---|---|
-| ~~README 快捷键不符~~ | 2026-12-17 已修正为 `Option+\`` / `Option+D` | 已解决 |
+| ~~README 快捷键不符~~ | 2026-12-17 已修正；v1.1.2 改为 `Command+E` / `Command+D` | 已解决 |
 | ~~XSS / 隐私外链 / URL 协议 / 权限过度~~ | 2026-12-17 v1.1.1 已修复 | 已解决 |
+| 受限页快捷键 | `chrome://`、Web Store 等不注入 content script，`Cmd+D` 仍为原生书签 | 平台限制 |
 | 截图可见性限制 | 仅能抓当前可见 tab，`chrome://` / 扩展页 / `data:` 受限页回退 favicon | 平台限制 |
 | 缓存随 worker 终止 | MV3 service worker 空闲后终止，截图缓存清空后逐页重抓 | 平台限制 |
 | 无自动化测试 | 依赖手动检查清单（见 AGENTS.md §6） | 工程债 |

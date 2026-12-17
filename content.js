@@ -192,26 +192,37 @@ function moveSelection(direction) {
   updateSelection()
 }
 
+// 默认快捷键：Command + E 切换、Command + D 搜索（Cmd+D 由 capture 阶段 preventDefault 拦截，覆盖浏览器"添加书签"）
+const DEFAULT_TAB_SHORTCUT = {modifiers: ['metaKey'], key: 'e', code: 'KeyE'}
+const DEFAULT_SEARCH_SHORTCUT = {modifiers: ['metaKey'], key: 'd', code: 'KeyD'}
+
+// 旧版默认值（Option+` / Option+D）：仅当存储值与此完全一致时视为未自定义，迁移到新默认
+const LEGACY_TAB_SHORTCUT = {modifiers: ['altKey'], key: 'Backquote', code: 'Backquote'}
+const LEGACY_SEARCH_SHORTCUT = {modifiers: ['altKey'], key: 'd', code: 'KeyD'}
+
+function isLegacyDefault(value, legacy) {
+  return (
+    !!value &&
+    value.code === legacy.code &&
+    value.key === legacy.key &&
+    Array.isArray(value.modifiers) &&
+    value.modifiers.length === legacy.modifiers.length &&
+    value.modifiers.every((m, i) => m === legacy.modifiers[i])
+  )
+}
+
 // 当前快捷键配置
 let shortcuts = {
-  tab: {
-    modifiers: ['altKey'],
-    key: 'Backquote',
-    code: 'Backquote',
-  },
-  search: {
-    modifiers: ['altKey'],
-    key: 'd',
-    code: 'KeyD',
-  },
+  tab: {...DEFAULT_TAB_SHORTCUT},
+  search: {...DEFAULT_SEARCH_SHORTCUT},
 }
 
 // 初始化时读取配置
 chrome.storage.sync.get(['shortcut', 'searchShortcut'], (result) => {
-  if (result.shortcut) {
+  if (result.shortcut && !isLegacyDefault(result.shortcut, LEGACY_TAB_SHORTCUT)) {
     shortcuts.tab = result.shortcut
   }
-  if (result.searchShortcut) {
+  if (result.searchShortcut && !isLegacyDefault(result.searchShortcut, LEGACY_SEARCH_SHORTCUT)) {
     shortcuts.search = result.searchShortcut
   }
 })
@@ -220,10 +231,12 @@ chrome.storage.sync.get(['shortcut', 'searchShortcut'], (result) => {
 chrome.storage.onChanged.addListener((changes, namespace) => {
   if (namespace === 'sync') {
     if (changes.shortcut) {
-      shortcuts.tab = changes.shortcut.newValue
+      const v = changes.shortcut.newValue
+      shortcuts.tab = !v || isLegacyDefault(v, LEGACY_TAB_SHORTCUT) ? {...DEFAULT_TAB_SHORTCUT} : v
     }
     if (changes.searchShortcut) {
-      shortcuts.search = changes.searchShortcut.newValue
+      const v = changes.searchShortcut.newValue
+      shortcuts.search = !v || isLegacyDefault(v, LEGACY_SEARCH_SHORTCUT) ? {...DEFAULT_SEARCH_SHORTCUT} : v
     }
   }
 })
@@ -250,8 +263,8 @@ function isShortcutMatch(event, shortcutConfig) {
   )
 }
 
-// 监听键盘事件
-document.addEventListener('keydown', (event) => {
+// 监听键盘事件（capture 阶段：先于页面自身监听器执行，可靠拦截 Cmd+D 等浏览器默认行为）
+function handleKeydown(event) {
   // 1. 检查标签页切换快捷键
   if (isShortcutMatch(event, shortcuts.tab)) {
     event.preventDefault()
@@ -284,7 +297,9 @@ document.addEventListener('keydown', (event) => {
       hideSwitcherOnly()
     }
   }
-})
+}
+
+document.addEventListener('keydown', handleKeydown, true)
 
 document.addEventListener('keyup', (event) => {
   if (isOverlayVisible) {
