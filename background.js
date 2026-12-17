@@ -17,16 +17,19 @@ function cacheScreenshot(tabId, dataUrl) {
   }
 }
 
+// 切换条最多展示的标签页数量（按最近访问排序）
+const MAX_SWITCHER_TABS = 5
+
 /**
- * 获取当前所有标签页信息，并附带截图（如果有）
- * @returns {Promise<Array>} 标签页对象数组
+ * 获取当前窗口最近访问的标签页（MRU，最多 5 个，附带截图）
+ * @returns {Promise<Array>} 标签页对象数组，按最近访问倒序
  */
 async function getAllTabs() {
   const tabs = await chrome.tabs.query({currentWindow: true})
-  // 按索引排序 (默认行为，但明确一下更好)
-  tabs.sort((a, b) => a.index - b.index)
+  // 按最近访问时间倒序（Chrome 121+ 的 tab.lastAccessed），同时间按窗口索引
+  tabs.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0) || a.index - b.index)
 
-  return tabs.map((tab) => ({
+  return tabs.slice(0, MAX_SWITCHER_TABS).map((tab) => ({
     id: tab.id,
     title: tab.title,
     url: tab.url,
@@ -145,4 +148,19 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     }
     sendResponse({success: true})
   }
+})
+
+// 处理扩展命令快捷键（macOS 上 Command+D 是 Chrome 菜单级快捷键，网页无法拦截；
+// 需用户在 chrome://extensions/shortcuts 手动把 chrome.commands 绑定为 Command+D）
+chrome.commands.onCommand.addListener((command) => {
+  if (command !== 'open-search') return
+
+  chrome.tabs.query({active: true, currentWindow: true}, (tabs) => {
+    const tab = tabs[0]
+    if (!tab || tab.id == null) return
+    // 通知当前页面的 content script 切换搜索面板；受限页无 content script，忽略错误
+    chrome.tabs.sendMessage(tab.id, {action: 'TOGGLE_SEARCH'}, () => {
+      void chrome.runtime.lastError
+    })
+  })
 })

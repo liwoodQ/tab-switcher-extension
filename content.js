@@ -281,7 +281,9 @@ function handleKeydown(event) {
   // 2. 检查搜索面板快捷键
   if (isShortcutMatch(event, shortcuts.search)) {
     event.preventDefault()
-    initSearchUI()
+    // 同一次按键可能已由 chrome.commands 触发（TOGGLE_SEARCH），避免双重 toggle
+    if (Date.now() - lastSearchToggleAt < 120) return
+    toggleSearchUI()
     return
   }
 
@@ -321,6 +323,12 @@ document.addEventListener('keyup', (event) => {
 
 // 移除旧的 message listener
 let searchUI = null
+let lastSearchToggleAt = 0
+
+function toggleSearchUI() {
+  lastSearchToggleAt = Date.now()
+  initSearchUI()
+}
 
 function initSearchUI() {
   if (!searchUI) {
@@ -332,3 +340,11 @@ function initSearchUI() {
   }
   searchUI.toggle()
 }
+
+// chrome.commands 快捷键（在 chrome://extensions/shortcuts 手动绑定 Command+D）触发
+chrome.runtime.onMessage.addListener((request) => {
+  if (request.action === 'TOGGLE_SEARCH') {
+    if (Date.now() - lastSearchToggleAt < 120) return
+    toggleSearchUI()
+  }
+})

@@ -2,15 +2,25 @@
 
 > 基于 git 历史（`b4269e9` → `3e1c889`）与当前源码整理。最近更新：2026-12-17。
 
-## 当前版本：v1.1.2（默认快捷键改为 Command+E / Command+D，2026-12-17）
+## 当前版本：v1.1.3（macOS Cmd+D 走 commands 通道 + 切换器 MRU 前 5，2026-12-17）
+
+| 项 | 内容 |
+|---|---|
+| 修复 | 实测 macOS 上 `Command + D` 仍触发 Chrome 书签。原因是 macOS 的 `Cmd+D` 是 Cocoa 菜单级快捷键（Bookmark This Tab…），先于网页拿到按键，content script 的 `keydown + preventDefault` 拦不住（v1.1.2 判断错误）。 |
+| 方案 | `manifest.json` 增加 `commands.open-search`（mac 建议键 `Command+D`，default `Alt+D`）；`background.js` 的 `chrome.commands.onCommand` 给当前 tab 的 content script 发 `TOGGLE_SEARCH`；content.js 收到后 `toggleSearchUI()`。与 keydown 有 120ms 去重守卫。 |
+| 用户动作 | Chrome 不允许扩展安装时自动抢占书签快捷键 → 需在 `chrome://extensions/shortcuts` 把 **Open the search panel** 手动设为 `⌘D`（一次即可）。 |
+| 切换器 | `background.js` 的 `getAllTabs()` 改为按 `tab.lastAccessed`（Chrome 121+）倒序取最近 5 个（`MAX_SWITCHER_TABS = 5`）；`GET_ALL_TABS` 搜索初始列表不受影响。 |
+| 文件 | `manifest.json`、`background.js`、`content.js`、`README.md`、`AGENTS.md` |
+
+## 历史版本：v1.1.2（默认快捷键改为 Command+E / Command+D，2026-12-17）
 
 | 功能 | 默认值 | 配置键 |
 |---|---|---|
 | 唤出标签切换器 | `Command + E` | `shortcut` |
 | 唤出搜索面板 | `Command + D` | `searchShortcut` |
 
-- `keydown` 监听升到 **capture 阶段**：`Cmd+D` 在普通网页可覆盖 Chrome「添加书签」默认行为（`preventDefault()`），`Cmd+E` 同理。
-- 限制：`chrome://`、Chrome Web Store 等不注入 content script 的受限页，`Cmd+D` 仍走原生书签行为。
+- `keydown` 监听升到 **capture 阶段**；`Cmd+E` 在普通网页可生效。
+- ~~`Cmd+D` 在普通网页可覆盖 Chrome「添加书签」~~ —— 该结论仅对 Windows/Linux 的 `Ctrl+D` 成立，macOS `Cmd+D` 无效，见 v1.1.3。
 - 存储迁移：旧默认（`Option + \`` / `Option + D`）经 `isLegacyDefault()` 判定为未自定义，自动改用新默认；用户自定义值保留。
 - 改动文件：`content.js`、`options.js`、`options.html`、`README.md`、`AGENTS.md`。
 

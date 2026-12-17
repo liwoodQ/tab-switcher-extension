@@ -6,7 +6,7 @@
 
 Chrome / Edge 的 Manifest V3 扩展，键盘驱动的**标签页切换器 + 全能搜索面板**。纯原生 JS，无构建步骤、无依赖、无 npm。搜索在本地完成，只有用户主动触发联网搜索时才发外部请求。
 
-当前版本：**v1.1**（见 manifest.json）。仓库根就是本目录，`main` 分支，已同步 `origin/main`。
+当前版本：**v1.1**（见 manifest.json）。仓库根就是本目录，`main` 分支，远端 `origin/main`。
 
 ## 2. 加载与调试
 
@@ -40,9 +40,17 @@ Chrome / Edge 的 Manifest V3 扩展，键盘驱动的**标签页切换器 + 全
   | `SEARCH` | `{tabs, bookmarks, history}` 各最多 5 条 | 综合搜索，URL 去重 |
   | `SWITCH_TAB` | `{success}` | 切 tab，跨窗口时聚焦窗口 |
 
+  反向消息（background → content）：`TOGGLE_SEARCH`，由 `chrome.commands` 的 `open-search` 命令触发（background 用 `chrome.tabs.sendMessage` 发给当前 tab），content 收到后调用 `toggleSearchUI()`。
+
   新增 action 时两处都要改：`background.js` 的 `onMessage` 与调用方。异步响应必须 `return true`。
 - **存储键**（`chrome.storage.sync`）：`shortcut`（切换器）、`searchShortcut`（搜索面板）、`searchEngineUrl`（默认 `https://www.google.com/search?q=%s`）。content 页监听 `storage.onChanged` 实时更新。
-- **快捷键默认值**：`Command + E` 切换、`Command + D` 搜索。三处需保持一致：`content.js` 的 `DEFAULT_*`、`options.js` 的 `DEFAULT_*`、`README.md`。`keydown` 监听在 **capture 阶段**（`addEventListener('keydown', fn, true)`）——`Cmd+D` 是 Chrome「添加书签」快捷键，必须 capture + `preventDefault()` 才能拦截。受限页（`chrome://`、Web Store）不注入 content script，快捷键不生效。旧默认值（Option+` / Option+D）存储会被 `isLegacyDefault()` 判定为未自定义并迁移到新默认，用户自定义值不受影响。
+- **快捷键默认值**：`Command + E` 切换、`Command + D` 搜索。三处需保持一致：`content.js` 的 `DEFAULT_*`、`options.js` 的 `DEFAULT_*`、`README.md`。
+  - `Command + E` 走 content script `keydown`（capture 阶段）+ `preventDefault()`。
+  - **macOS 上 `Command + D` 是 Chrome 菜单级快捷键（Bookmark This Tab…），网页 `keydown` 拦不住**（`preventDefault` 无效）。因此搜索另走 `manifest.json` 的 `commands.open-search`（`chrome.commands`），用户在 `chrome://extensions/shortcuts` 手动把它绑成 `Command + D` 后由 Chrome 路由到扩展。Chrome 不允许安装时自动抢占该键，只能手动绑。
+  - `keydown` 与 command 对同一按键有 120ms 去重守卫（`lastSearchToggleAt`），防止双重 toggle。
+  - 受限页（`chrome://`、Web Store）不注入 content script，快捷键不生效。
+  - 旧默认值（Option+` / Option+D）存储会被 `isLegacyDefault()` 判定为未自定义并迁移到新默认，用户自定义值不受影响。
+- **切换器数据源**：`GET_TABS` → `background.js` 的 `getAllTabs()` 按 `tab.lastAccessed`（Chrome 121+）倒序取 **最近 5 个**（`MAX_SWITCHER_TABS = 5`）。`GET_ALL_TABS`（搜索面板初始列表）不过滤、保持全部标签页。切换器选中默认为当前 active 的下一项（MRU 第 2 项）。
 - **截图**：`captureVisibleTab` 在页面 `complete` 或 tab 激活后 500ms 抓取，jpeg quality 20。缓存用 `Map` 实现 LRU（`cacheScreenshot()`），上限 50 条，淘汰最久未用；只保留当前窗口可见 tab，`chrome://` 等受限页会抛错并被 try/catch 吞掉。
 - **权限**：`host_permissions: <all_urls>` 是 `captureVisibleTab` 截普通网页的硬性要求，**不可删**；`activeTab` 不触发安装警告、保留。勿引入未使用的权限（如 `scripting`）。
 
@@ -67,5 +75,6 @@ Chrome / Edge 的 Manifest V3 扩展，键盘驱动的**标签页切换器 + 全
 ## 7. 已知限制（非缺陷）
 
 - `captureVisibleTab` 只能截当前可见标签页；`chrome://`、扩展页、`data:` 等受限页抛错后回退 favicon 大图，属预期行为。
+- `Command + D` 需用户一次性在 `chrome://extensions/shortcuts` 手动绑定 `Open the search panel` = ⌘D（Chrome 平台限制，扩展无法自动绑定，也无法从代码设置）；未绑定时 `Cmd+D` 仍是浏览器书签。
 - MV3 service worker 会在空闲后终止，截图缓存随之清空；重新激活后逐页重抓。此为平台限制，非内存泄漏。
 - 无自动化测试，改动靠 §6 清单手动验证。

@@ -6,7 +6,7 @@ A powerful, keyboard-centric Chrome extension that combines efficient tab switch
 
 ## Features
 
-- **Quick Tab Switching**: Press `Command + E` (customizable) to view and switch between open tabs with a visual preview.
+- **Quick Tab Switching**: Press `Command + E` (customizable) to view and switch between the 5 most recently used tabs in the current window with a visual preview.
 - **Universal Search**: Press `Command + D` (customizable) to open the all-in-one search panel.
   - Search open **Tabs**
   - Search **Bookmarks**
@@ -29,7 +29,9 @@ A powerful, keyboard-centric Chrome extension that combines efficient tab switch
 - **Switch Tabs**: `Command + E` (Default) -> Use Arrow keys to select -> Release keys or Press Enter.
 - **Search**: `Command + D` (Default) -> Type query -> Select result -> Enter.
 
-> On regular web pages, `Command + D` is intercepted by the extension and replaces Chrome's "Add Bookmark" shortcut. On restricted pages (e.g. `chrome://`, Web Store) content scripts don't run, so the native bookmark behavior applies.
+> **macOS `Command + D` one-time setup**: Chrome's `Command + D` is a menu-level "Bookmark This Tab…" shortcut that web pages cannot block. After loading or reloading the extension, open `chrome://extensions/shortcuts`, find **Open the search panel** and set it to `Command + D`. Then the extension command takes over.
+>
+> On restricted pages (`chrome://`, Chrome Web Store) content scripts don't run, so shortcuts do nothing there.
 
 ## License
 
