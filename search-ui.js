@@ -172,8 +172,16 @@ class SearchUI {
       if (requestId !== this.searchRequestId || !response) return
       const results = []
 
-      // 1. 如果是 URL，添加打开选项
-      if (this.isUrl(query)) {
+      // 1. 内置页面地址（chrome://…、edge://…、quark://…、about:…）优先，直接提供打开项
+      if (this.isInternalUrl(query)) {
+        results.push({
+          type: 'internal-url',
+          title: query,
+          url: query,
+          favIconUrl: 'default',
+        })
+      } else if (this.isUrl(query)) {
+        // 普通 URL，添加打开选项
         results.push({
           type: 'url',
           title: query,
@@ -291,8 +299,8 @@ class SearchUI {
       title.textContent = item.title
       content.appendChild(title)
 
-      // 标签页与搜索引擎只显示标题；其余显示标题 + URL
-      if (item.type !== 'tab' && item.type !== 'search-engine') {
+      // 标签页、搜索引擎与内置地址只显示标题；其余显示标题 + URL
+      if (item.type !== 'tab' && item.type !== 'search-engine' && item.type !== 'internal-url') {
         const urlEl = document.createElement('div')
         urlEl.className = 'search-item-url'
         urlEl.textContent = item.url
@@ -304,7 +312,12 @@ class SearchUI {
       const actionText = document.createElement('span')
       if (item.type === 'search-engine') {
         actionText.textContent = chrome.i18n.getMessage('searchWeb')
-      } else if (item.type === 'bookmark' || item.type === 'url' || item.type === 'history') {
+      } else if (
+        item.type === 'bookmark' ||
+        item.type === 'url' ||
+        item.type === 'history' ||
+        item.type === 'internal-url'
+      ) {
         actionText.textContent = chrome.i18n.getMessage('openLink')
       } else {
         actionText.textContent = chrome.i18n.getMessage('switchToTab')
@@ -360,6 +373,8 @@ class SearchUI {
     } else if (item.type === 'bookmark' || item.type === 'url' || item.type === 'history') {
       const url = this.safeUrl(item.url)
       if (url) window.open(url, '_blank', 'noopener,noreferrer')
+    } else if (item.type === 'internal-url') {
+      this.openInternalUrl(item.url)
     } else if (item.type === 'search-engine') {
       chrome.storage.sync.get(['searchEngineUrl'], (result) => {
         const engineUrl = result.searchEngineUrl || 'https://www.google.com/search?q=%s'
@@ -380,6 +395,42 @@ class SearchUI {
     if (/^https?:\/\//.test(string)) return true
     if (/^[\w.-]+\.[a-z]{2,}/.test(string)) return true
     return false
+  }
+
+  /** 识别内置/自定义协议地址（chrome://、edge://、quark://、about: 等），排除可执行/本地协议 */
+  isInternalUrl(raw) {
+    if (typeof raw !== 'string') return false
+    const s = raw.trim()
+    if (/^https?:\/\//i.test(s)) return false // http(s) 走普通 URL 分支
+    if (/^(javascript|data|file|blob|vbscript|filesystem):/i.test(s)) return false
+    return /^[a-z][a-z0-9+.-]*:\/\//i.test(s) || /^about:[a-z]/i.test(s)
+  }
+
+  /**
+   * 打开内置地址：先直开；失败时按当前浏览器品牌猜测 scheme 别名兜底。
+   * Chromium 无 API 读取各分支私有 scheme，(chrome:// → edge:// 等) 仅为启发式。
+   */
+  openInternalUrl(url, retried = false) {
+    chrome.runtime.sendMessage({action: 'OPEN_URL', url}, (response) => {
+      if (response && response.success) return
+      if (retried) return
+      const alias = this.aliasInternalUrl(url)
+      if (alias && alias !== url) this.openInternalUrl(alias, true)
+    })
+  }
+
+  /** chrome:// 前缀 → 当前浏览器分支 scheme（凭 UA 猜测，不保证目标页存在） */
+  aliasInternalUrl(url) {
+    if (!/^chrome:\/\//i.test(url)) return null
+    const ua = navigator.userAgent
+    let prefix = null
+    if (/Edg\//.test(ua)) prefix = 'edge'
+    else if (/OPR\//.test(ua)) prefix = 'opera'
+    else if (/Quark/i.test(ua)) prefix = 'quark'
+    else if (/Vivaldi/i.test(ua)) prefix = 'vivaldi'
+    else if (/YaBrowser/i.test(ua)) prefix = 'browser'
+    if (!prefix) return null
+    return url.replace(/^chrome:\/\//i, `${prefix}://`)
   }
 
   /** 只放行 http/https；拒绝 javascript:/data:/file: 等危险协议；无协议默认补 https */

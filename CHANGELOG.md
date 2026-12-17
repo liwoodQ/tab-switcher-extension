@@ -2,7 +2,15 @@
 
 > 基于 git 历史（`b4269e9` → `3e1c889`）与当前源码整理。最近更新：2026-12-17。
 
-## 当前版本：v1.1.5（修复首次展开搜索/切换器闪现未样式化内容，2026-12-17）
+## 当前版本：v1.1.6（搜索框支持内置地址直开：chrome://、edge://、quark:// 等，2026-12-17）
+
+- 限制说明：Chromium 无 API 读取/枚举浏览器内置页面与私有 scheme 映射（Quark 等分支的 `quark://` 为编译期硬编码），无法自动发现，只能支持用户输入后打开。
+- `search-ui.js`：新增 `isInternalUrl()`（`scheme://` 非 http/https、`about:xxx`；排除 `javascript:/data:/file:/blob:/vbscript:/filesystem:`）；`handleSearch` 命中时生成 `internal-url` 项（优先于普通 URL 项）；`renderList` 该项只显标题、动作文案 Open。
+- `search-ui.js`：`executeAction` 的 `internal-url` 走 `openInternalUrl()` → `OPEN_URL` 消息；失败时 `aliasInternalUrl()` 按 UA 猜前缀重试一次（Edg→edge、OPR→opera、Quark→quark、Vivaldi→vivaldi、YaBrowser→browser）。
+- `background.js`：新增 `isOpenableInternalUrl()`（同白名单）与 `OPEN_URL` 消息处理 → `chrome.tabs.create({url})`，返回 `{success}`（`chrome.runtime.lastError` 判失败）。
+- 验证：4 个 JS `node --check` 通过；`isInternalUrl` 11/11 冒烟通过；UA 别名（Edge/Quark/Chrome）结果符合预期。
+
+## 历史版本：v1.1.5（修复首次展开搜索/切换器闪现未样式化内容，2026-12-17）
 
 - 现象：新标签页首次按 `⌘D` 时闪出一个巨大放大镜图标，再次触发不再出现（每开新标签页复现）。
 - 根因：`SearchUI` 惰性构造时才注入 `search.css` `<link>`，CSS 异步加载前 `.hidden` 规则尚未生效，内联 SVG 以默认 300×150 尺寸渲染。`content.js` 的 `initOverlay()` 对 `style.css` 有同类竞态（仅首次）。

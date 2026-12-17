@@ -82,6 +82,13 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   screenshotCache.delete(tabId)
 })
 
+/** 允许通过 OPEN_URL 打开的地址：安全 scheme:// 或 about:，拒绝可执行/本地协议 */
+function isOpenableInternalUrl(url) {
+  if (typeof url !== 'string' || !url) return false
+  if (/^(javascript|data|file|blob|vbscript|filesystem):/i.test(url)) return false
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(url) || /^about:[a-z]/i.test(url)
+}
+
 // 监听来自 Content Script 的消息
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.action === 'GET_TABS') {
@@ -133,6 +140,20 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       })
     })
 
+    return true
+  }
+
+  // 打开内置/自定义协议地址（chrome://、edge://、quark:// 等）
+  // 必须走 tabs.create：页面上下文 window.open 打不开特权页面
+  if (request.action === 'OPEN_URL') {
+    const url = typeof request.url === 'string' ? request.url.trim() : ''
+    if (!isOpenableInternalUrl(url)) {
+      sendResponse({success: false})
+      return true
+    }
+    chrome.tabs.create({url}, (tab) => {
+      sendResponse({success: !chrome.runtime.lastError && !!tab})
+    })
     return true
   }
 

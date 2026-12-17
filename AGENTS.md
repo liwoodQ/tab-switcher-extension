@@ -39,6 +39,7 @@ Chrome / Edge 的 Manifest V3 扩展，键盘驱动的**标签页切换器 + 全
   | `GET_ALL_TABS` | `{tabs}` | 搜索面板初始数据 |
   | `SEARCH` | `{tabs, bookmarks, history}` 各最多 5 条 | 综合搜索，URL 去重 |
   | `SWITCH_TAB` | `{success}` | 切 tab，跨窗口时聚焦窗口 |
+  | `OPEN_URL` | `{success}` | `chrome.tabs.create` 打开内置/自定义协议地址（`chrome://`、`edge://`、`quark://`、`about:` 等） |
 
   反向消息（background → content）：`TOGGLE_SEARCH`，由 `chrome.commands` 的 `open-search` 命令触发（background 用 `chrome.tabs.sendMessage` 发给当前 tab），content 收到后调用 `toggleSearchUI()`。
 
@@ -51,6 +52,7 @@ Chrome / Edge 的 Manifest V3 扩展，键盘驱动的**标签页切换器 + 全
   - 受限页（`chrome://`、Web Store）不注入 content script，快捷键不生效。
   - 旧默认值（Option+` / Option+D）存储会被 `isLegacyDefault()` 判定为未自定义并迁移到新默认，用户自定义值不受影响。
 - **切换器数据源**：`GET_TABS` → `background.js` 的 `getAllTabs()` 按 `tab.lastAccessed`（Chrome 121+）倒序取 **最近 5 个**（`MAX_SWITCHER_TABS = 5`）。`GET_ALL_TABS`（搜索面板初始列表）不过滤、保持全部标签页。切换器选中默认为当前 active 的下一项（MRU 第 2 项）。
+- **内置地址直开**：搜索词符合 `scheme://...`（非 http/https）或 `about:xxx` 时生成 `internal-url` 项 → `executeAction` 发 `OPEN_URL` → `background.js` 用 `chrome.tabs.create` 打开（页面 `window.open` 打不开特权页）。`javascript:/data:/file:/blob:/vbscript:/filesystem:` 在 content 与 background 双侧拒绝。直开失败时 `aliasInternalUrl()` 按 UA 猜分支前缀（Edg→edge、OPR→opera、Quark→quark、Vivaldi→vivaldi、YaBrowser→browser）重试一次。**Chromium 无 API 枚举或读取浏览器私有 scheme 表**，前缀映射仅启发式。
 - **截图**：`captureVisibleTab` 在页面 `complete` 或 tab 激活后 500ms 抓取，jpeg quality 20。缓存用 `Map` 实现 LRU（`cacheScreenshot()`），上限 50 条，淘汰最久未用；只保留当前窗口可见 tab，`chrome://` 等受限页会抛错并被 try/catch 吞掉。
 - **权限**：`host_permissions: <all_urls>` 是 `captureVisibleTab` 截普通网页的硬性要求，**不可删**；`activeTab` 不触发安装警告、保留。勿引入未使用的权限（如 `scripting`）。
 
