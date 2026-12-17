@@ -2,7 +2,14 @@
 
 > 基于 git 历史（`b4269e9` → `3e1c889`）与当前源码整理。最近更新：2026-12-17。
 
-## 当前版本：v1.1.4（切换器 UI 整体放大 30%，2026-12-17）
+## 当前版本：v1.1.5（修复首次展开搜索/切换器闪现未样式化内容，2026-12-17）
+
+- 现象：新标签页首次按 `⌘D` 时闪出一个巨大放大镜图标，再次触发不再出现（每开新标签页复现）。
+- 根因：`SearchUI` 惰性构造时才注入 `search.css` `<link>`，CSS 异步加载前 `.hidden` 规则尚未生效，内联 SVG 以默认 300×150 尺寸渲染。`content.js` 的 `initOverlay()` 对 `style.css` 有同类竞态（仅首次）。
+- 修复：`search-ui.js` `init()` 与 `content.js` `initOverlay()` 给容器加内联 `display: none`，CSS `<link>` 的 `load`/`error` 事件后再置空（搜索面板加载完成且 `isVisible` 时补 `this.input.focus()`）。
+- 文件：`search-ui.js`、`content.js`
+
+## 历史版本：v1.1.4（切换器 UI 整体放大 30%，2026-12-17）
 
 仅 `style.css` 切换器尺寸 ×1.3：卡片 144→188px，缩略图高度 90→117px，信息栏 30→39px，大 favicon 32→42px，小 favicon 14→18px，标题 12→16px；容器 padding 20→26px、圆角 24→30px，卡片圆角 12→16px，列表 gap 12→16px。搜索面板未动。
 

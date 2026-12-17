@@ -31,6 +31,22 @@ function initOverlay() {
   const container = document.createElement('div')
   container.id = 'switcher-container'
   container.className = 'hidden'
+  // 样式表加载前先内联隐藏，避免首次展开闪现未样式化内容
+  container.style.display = 'none'
+  styleLink.addEventListener(
+    'load',
+    () => {
+      container.style.display = ''
+    },
+    {once: true},
+  )
+  styleLink.addEventListener(
+    'error',
+    () => {
+      container.style.display = ''
+    },
+    {once: true},
+  )
 
   // 标题区域
   const titleArea = document.createElement('div')

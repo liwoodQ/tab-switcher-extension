@@ -31,11 +31,29 @@ class SearchUI {
     this.container = document.createElement('div')
     this.container.id = 'search-container'
     this.container.className = 'hidden'
+    // 样式表加载前先内联隐藏：.hidden 类要等 search.css 生效，
+    // 否则首次展开会闪现未样式化的巨大搜索图标
+    this.container.style.display = 'none'
 
     // 注入样式
     const styleLink = document.createElement('link')
     styleLink.rel = 'stylesheet'
     styleLink.href = chrome.runtime.getURL('search.css')
+    styleLink.addEventListener(
+      'load',
+      () => {
+        this.container.style.display = ''
+        if (this.isVisible) this.input.focus()
+      },
+      {once: true},
+    )
+    styleLink.addEventListener(
+      'error',
+      () => {
+        this.container.style.display = ''
+      },
+      {once: true},
+    )
     this.root.appendChild(styleLink)
 
     // 构建 HTML 结构（静态模板，不含任何不可信数据）
