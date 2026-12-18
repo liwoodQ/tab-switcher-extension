@@ -1,10 +1,10 @@
 /* 搜索面板容器 */
 #search-container {
   position: fixed;
-  top: 20%;
+  top: 25%;
   left: 50%;
   transform: translateX(-50%);
-  width: 600px;
+  width: 780px;
   max-width: 90vw;
   /* 玻璃拟态背景 - 增强通透感 */
   background: rgba(255, 255, 255, 0.6);
@@ -73,9 +73,10 @@
   cursor: help;
 }
 
-/* 列表区域 */
+/* 列表区域：固定展示 6 行（行高 40px × 6 + 间距 4px × 5 = 260px） */
 #search-list {
-  max-height: 400px;
+  height: 260px;
+  flex-shrink: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -91,10 +92,13 @@
   border-radius: 3px;
 }
 
-/* 列表项 */
+/* 列表项：固定行高 40px，保证 6 行布局稳定 */
 .search-item {
   display: flex;
   align-items: center;
+  height: 40px;
+  flex-shrink: 0;
+  box-sizing: border-box;
   padding: 10px 12px;
   border-radius: 8px; /* 稍微圆一点 */
   cursor: pointer;
