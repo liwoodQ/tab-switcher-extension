@@ -176,10 +176,10 @@ function renderTabs() {
       favicon.src = DEFAULT_ICON
     }
 
-    // 标题文本
+    // 标题文本：URL 命中书签时优先显示书签名称，否则用页面标题
     const title = document.createElement('span')
     title.className = 'tab-title'
-    title.textContent = tab.title
+    title.textContent = tab.bookmarkTitle || tab.title
 
     infoContainer.appendChild(favicon)
     infoContainer.appendChild(title)

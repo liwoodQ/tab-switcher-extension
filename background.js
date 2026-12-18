@@ -21,17 +21,42 @@ function cacheScreenshot(tabId, dataUrl) {
 const MAX_SWITCHER_TABS = 5
 
 /**
- * 获取当前窗口最近访问的标签页（MRU，最多 5 个，附带截图）
+ * 读取浏览器书签，建立 URL → 书签名称 映射。
+ * 走 chrome.bookmarks API（Vivaldi 等 Chromium 分支读的就是其 Bookmarks 文件），扩展无法直接读本地文件。
+ */
+function getBookmarkTitleMap() {
+  return new Promise((resolve) => {
+    chrome.bookmarks.getTree((tree) => {
+      const map = new Map()
+      const walk = (nodes) => {
+        for (const node of nodes) {
+          if (node.url && !map.has(node.url)) map.set(node.url, node.title)
+          if (node.children) walk(node.children)
+        }
+      }
+      walk(tree || [])
+      resolve(map)
+    })
+  })
+}
+
+/**
+ * 获取当前窗口最近访问的标签页（MRU，最多 5 个，附带截图与书签名称）
  * @returns {Promise<Array>} 标签页对象数组，按最近访问倒序
  */
 async function getAllTabs() {
-  const tabs = await chrome.tabs.query({currentWindow: true})
+  const [tabs, bookmarkTitles] = await Promise.all([
+    chrome.tabs.query({currentWindow: true}),
+    getBookmarkTitleMap(),
+  ])
   // 按最近访问时间倒序（Chrome 121+ 的 tab.lastAccessed），同时间按窗口索引
   tabs.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0) || a.index - b.index)
 
   return tabs.slice(0, MAX_SWITCHER_TABS).map((tab) => ({
     id: tab.id,
     title: tab.title,
+    // URL 命中书签时带上书签名称，前端优先显示
+    bookmarkTitle: bookmarkTitles.get(tab.url) || null,
     url: tab.url,
     favIconUrl: tab.favIconUrl,
     active: tab.active,

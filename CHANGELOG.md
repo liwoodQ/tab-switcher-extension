@@ -2,7 +2,15 @@
 
 > 基于 git 历史（`b4269e9` → `3e1c889`）与当前源码整理。最近更新：2026-12-17。
 
-## 当前版本：v1.1.9（修复 Vivaldi 报错：isShortcutMatch TypeError + 扩展上下文失效，2026-12-17）
+## 当前版本：v1.1.10（搜索结果右侧来源图标 + 切换器显示书签名称，2026-12-18）
+
+- `search-ui.js` / `search.css`：结果项右侧新增 `source-badge`，bookmark/history 项常驻显示书签/历史小图标（左侧图标保留；右侧 `Open →` 提示仍为 hover/选中才显）。
+- `background.js`：新增 `getBookmarkTitleMap()`（`chrome.bookmarks.getTree()` 递归建 URL→书签名称，重复 URL 取首次）；`getAllTabs()` 并发取书签映射，为每个 tab 附加 `bookmarkTitle`。
+- `content.js`：切换卡片标题改为 `tab.bookmarkTitle || tab.title`，URL 命中书签时显示书签名称。
+- 说明：Vivaldi 书签文件 `~/Library/Application Support/Vivaldi/Default/Bookmarks` 为标准 Chromium JSON（`roots` 递归 `children`、`type:"url"` 带 `name`/`url`），扩展无权直读本地文件，改用 `chrome.bookmarks` API（返回字段为 `title`）。
+- 验证：4 个 JS `node --check` 通过；用真实 Vivaldi 书签文件冒烟：477 个 URL 节点，roots 完整，映射命中正确。
+
+## 历史版本：v1.1.9（修复 Vivaldi 报错：isShortcutMatch TypeError + 扩展上下文失效，2026-12-17）
 
 - `content.js` `isShortcutMatch()`：`event.key` / `event.code` / `shortcutConfig.{key,code,modifiers}` 均先做类型保护，只有非空字符串才 `.toLowerCase()` / 比较；畸形配置/空事件返回 `false`，不再抛 `Cannot read properties of undefined (reading 'toLowerCase')`。
 - `content.js` 新增 `isValidShortcut()`：`storage.sync` 的 `shortcut`/`searchShortcut`（首次读取 + `onChanged`）必须为 `{modifiers: [], key: non-empty string, code: non-empty string}`，否则回退默认；`options.js` 同步校验（防坏数据在 `formatShortcut` 崩）。

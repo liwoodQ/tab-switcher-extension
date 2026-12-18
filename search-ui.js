@@ -359,6 +359,17 @@ class SearchUI {
 
       el.appendChild(icon)
       el.appendChild(content)
+
+      // 右侧来源标记：书签/历史项常驻显示来源图标（action 提示仍为 hover/选中才显示）
+      if (item.type === 'bookmark' || item.type === 'history') {
+        const badge = document.createElement('div')
+        badge.className = 'source-badge'
+        const badgeIcon = document.createElement('img')
+        badgeIcon.src = item.type === 'bookmark' ? this.getBookmarkIcon() : this.getHistoryIcon()
+        badge.appendChild(badgeIcon)
+        el.appendChild(badge)
+      }
+
       el.appendChild(action)
 
       el.addEventListener('click', () => {
