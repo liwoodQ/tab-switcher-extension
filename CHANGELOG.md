@@ -2,7 +2,14 @@
 
 > 基于 git 历史（`b4269e9` → `3e1c889`）与当前源码整理。最近更新：2026-12-17。
 
-## 当前版本：v1.1.10（搜索结果右侧来源图标 + 切换器显示书签名称，2026-12-18）
+## 当前版本：v1.1.11（修复书签/历史来源图标显示破图，2026-12-18）
+
+- 现象：搜索结果右侧的 bookmark/history 来源图标显示为浏览器破图；左侧同类图标因有 `onerror` 回退成地球，掩盖了问题。
+- 根因：`getBookmarkIcon()` 的内嵌 SVG 中 `<path>` 有**两个 `d` 属性**（非法 XML）；`getHistoryIcon()` 的路径数据含非法命令（`M13 3f3c...` 中的 `f`）。两个 base64 从旧版起就是坏的，此前未被察觉。
+- 修复：用标准 Material 图标路径重写两个 base64（书签 `bookmark`、历史 `history`，统一 `#9ca3af`），右侧 `source-badge` 的 img 加 `onerror` 兜底（异常时移除 badge，不留破图）。
+- 验证：`node --check` 通过；解码后两个 SVG 均为单一 `<path>` + 单一 `d` 属性，形状合法；旧坏数据已无残留。
+
+## 历史版本：v1.1.10（搜索结果右侧来源图标 + 切换器显示书签名称，2026-12-18）
 
 - `search-ui.js` / `search.css`：结果项右侧新增 `source-badge`，bookmark/history 项常驻显示书签/历史小图标（左侧图标保留；右侧 `Open →` 提示仍为 hover/选中才显）。
 - `background.js`：新增 `getBookmarkTitleMap()`（`chrome.bookmarks.getTree()` 递归建 URL→书签名称，重复 URL 取首次）；`getAllTabs()` 并发取书签映射，为每个 tab 附加 `bookmarkTitle`。

@@ -34,7 +34,7 @@ class SearchUI {
   }
 
   getHistoryIcon() {
-    return 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iIzY2NiI+PHBhdGggZD0iTTEzIDNmM2MyLjIxIDAgNCAxLjc5IDQgNGgwYzAtMi4yMS0xLjc5LTQtNC00cy00IDEuNzktNCA0aDAgM3YyaDJ6bS0xIDVoMnY2aC0yem0xLTEwYy00Ljk3IDAtOSA0LjAzLTkgOXM0LjAzIDkgOSA5IDktNC4wMyA5LTktNC4wMy05LTktOXptMCAxNmMtMy44NyAwLTctMy4xMy03LTdzMy4xMy03IDctNyA3IDMuMTMgNyA3LTMuMTMgNy03IDd6Ii8+PC9zdmc+'
+    return 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iIzljYTNhZiI+PHBhdGggZD0iTTEzIDNjLTQuOTcgMC05IDQuMDMtOSA5SDFsMy44OSAzLjg5LjA3LjE0TDkgMTJINmMwLTMuODcgMy4xMy03IDctN3M3IDMuMTMgNyA3LTMuMTMgNy03IDdjLTEuOTMgMC0zLjY4LS43OS00Ljk0LTIuMDZsLTEuNDIgMS40MkM4LjI3IDE5Ljk5IDEwLjUxIDIxIDEzIDIxYzQuOTcgMCA5LTQuMDMgOS05cy00LjAzLTktOS05em0tMSA1djVsNC4yOCAyLjU0LjcyLTEuMjEtMy41LTIuMDhWOEgxMnoiLz48L3N2Zz4='
   }
 
   getSearchIcon() {
@@ -366,6 +366,7 @@ class SearchUI {
         badge.className = 'source-badge'
         const badgeIcon = document.createElement('img')
         badgeIcon.src = item.type === 'bookmark' ? this.getBookmarkIcon() : this.getHistoryIcon()
+        badgeIcon.onerror = () => badge.remove() // 图标异常时不留破图
         badge.appendChild(badgeIcon)
         el.appendChild(badge)
       }
@@ -518,6 +519,6 @@ class SearchUI {
 
   getBookmarkIcon() {
     // 简单的书签图标 svg data url
-    return 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iI2NjYyI+PHBhdGggZD0iTTE3IDMzYzAgLjU1LS40NSAxLTEgMUg4Yy0uNTUgMC0xLS40NS0xLTFWN2gyYzEuMSAwIDItLjkgMi0ydi0uNDFjMi45MyAxLjE5IDUgNC4wNiA1IDcuNDEgMCAyLjA4LS44IDMuOTctMi4xIDUuMzl6IiBmaWxsPSIjRkZDMTA3IiBkPSJNMTcgM0g3YTIgMiAwIDAgMC0yIDJ2MTZsNy0zIDcgM1Y1YTIgMiAwIDAgMC0yLTJ6Ii8+PC9zdmc+'
+    return 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iIzljYTNhZiI+PHBhdGggZD0iTTE3IDNIN2MtMS4xIDAtMS45OS45LTEuOTkgMkw1IDIxbDctMyA3IDNWNWMwLTEuMS0uOS0yLTItMnoiLz48L3N2Zz4='
   }
 }
