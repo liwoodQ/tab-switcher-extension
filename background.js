@@ -20,6 +20,27 @@ function cacheScreenshot(tabId, dataUrl) {
 // 切换条最多展示的标签页数量（按最近访问排序）
 const MAX_SWITCHER_TABS = 5
 
+// tabId → 固定书签名：一旦命中书签就锁定，URL 变化也不改；tab 关闭时清除。
+// 用 storage.session 而非内存 Map：MV3 service worker 休眠重启后仍保留，浏览器关闭自动清空。
+const TAB_BOOKMARK_KEY = 'tabBookmarkTitles'
+
+async function getPinnedBookmarkTitles() {
+  try {
+    const r = await chrome.storage.session.get(TAB_BOOKMARK_KEY)
+    return r[TAB_BOOKMARK_KEY] || {}
+  } catch {
+    return {} // 存储不可用时静默降级
+  }
+}
+
+async function savePinnedBookmarkTitles(obj) {
+  try {
+    await chrome.storage.session.set({[TAB_BOOKMARK_KEY]: obj})
+  } catch {
+    // 存储不可用时静默降级
+  }
+}
+
 /**
  * 读取浏览器书签，建立 URL → 书签名称 映射。
  * 走 chrome.bookmarks API（Vivaldi 等 Chromium 分支读的就是其 Bookmarks 文件），扩展无法直接读本地文件。
@@ -45,24 +66,42 @@ function getBookmarkTitleMap() {
  * @returns {Promise<Array>} 标签页对象数组，按最近访问倒序
  */
 async function getAllTabs() {
-  const [tabs, bookmarkTitles] = await Promise.all([
+  const [tabs, bookmarkTitles, pinned] = await Promise.all([
     chrome.tabs.query({currentWindow: true}),
     getBookmarkTitleMap(),
+    getPinnedBookmarkTitles(),
   ])
   // 按最近访问时间倒序（Chrome 121+ 的 tab.lastAccessed），同时间按窗口索引
   tabs.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0) || a.index - b.index)
 
-  return tabs.slice(0, MAX_SWITCHER_TABS).map((tab) => ({
-    id: tab.id,
-    title: tab.title,
-    // URL 命中书签时带上书签名称，前端优先显示
-    bookmarkTitle: bookmarkTitles.get(tab.url) || null,
-    url: tab.url,
-    favIconUrl: tab.favIconUrl,
-    active: tab.active,
-    // 如果有缓存的截图，则使用截图，否则前端可以使用默认图标
-    thumbnail: screenshotCache.get(tab.id) || null,
-  }))
+  let pinnedChanged = false
+  const result = tabs.slice(0, MAX_SWITCHER_TABS).map((tab) => {
+    const key = String(tab.id)
+    // 优先用已锁定的书签名；未被锁定且当前 URL 命中书签时写入一次，之后不再随 URL 变化
+    let bookmarkTitle = pinned[key]
+    if (!bookmarkTitle) {
+      const hit = bookmarkTitles.get(tab.url)
+      if (hit) {
+        bookmarkTitle = hit
+        pinned[key] = hit
+        pinnedChanged = true
+      }
+    }
+    return {
+      id: tab.id,
+      title: tab.title,
+      // 前端优先显示书签名，URL 再变也保持锁定值
+      bookmarkTitle: bookmarkTitle || null,
+      url: tab.url,
+      favIconUrl: tab.favIconUrl,
+      active: tab.active,
+      // 如果有缓存的截图，则使用截图，否则前端可以使用默认图标
+      thumbnail: screenshotCache.get(tab.id) || null,
+    }
+  })
+
+  if (pinnedChanged) await savePinnedBookmarkTitles(pinned)
+  return result
 }
 
 /**
@@ -102,9 +141,16 @@ chrome.tabs.onActivated.addListener((activeInfo) => {
   }, 500)
 })
 
-// 监听标签页关闭，清理缓存
+// 监听标签页关闭，清理截图缓存与锁定的书签名
 chrome.tabs.onRemoved.addListener((tabId) => {
   screenshotCache.delete(tabId)
+  getPinnedBookmarkTitles().then((pinned) => {
+    const key = String(tabId)
+    if (key in pinned) {
+      delete pinned[key]
+      savePinnedBookmarkTitles(pinned)
+    }
+  })
 })
 
 /** 允许通过 OPEN_URL 打开的地址：安全 scheme:// 或 about:，拒绝可执行/本地协议 */
