@@ -2,7 +2,15 @@
 
 > 基于 git 历史（`b4269e9` → `3e1c889`）与当前源码整理。最近更新：2026-12-17。
 
-## 当前版本：v1.1.12（切换器书签名锁定，URL 变化不再掉名，2026-12-18）
+## 当前版本：v1.1.13（截图缓存持久化，修复 worker 休眠后缩略图丢失，2026-12-18）
+
+- 现象：切换器缩略图一开始有，过一会儿全部变默认 favicon。
+- 根因：`screenshotCache` 是纯内存 Map，MV3 service worker 空闲约 30 秒休眠重启后清空。
+- 方案：截图缓存改为内存 Map + `chrome.storage.session`（`SCREENSHOT_KEY`）持久化；上限从 50 降到 20 控制 session 占用；`getAllTabs()` 读截图前先 `restoreScreenshotCache()`（worker 重启后恢复），`onRemoved` 同时清内存与 session。
+- 验证：`node --check` 通过；冒烟模拟 worker 重启（内存清空 → session 恢复 2 张 → 关闭 tab 清理）。
+- 已知限制：`captureVisibleTab` 只能抓当前活动 tab，非活动 tab 从一开始就没有缩略图（回退 favicon），属设计限制；本次修复的是“已有截图 worker 重启后丢失”。
+
+## 历史版本：v1.1.12（切换器书签名锁定，URL 变化不再掉名，2026-12-18）
 
 - 现象：切换器标签一开始显示书签名，tab 内导航到非书签 URL 后掉回页面标题。
 - 方案：`background.js` 新增 `tabId → 书签名` 锁定缓存，存 `chrome.storage.session`（MV3 worker 休眠重启不丢、浏览器关闭自动清空）。`getAllTabs()` 优先取锁定值，仅当该 tab 未锁定且当前 URL 命中书签时写入一次；之后 URL 再变也保持锁定名。`chrome.tabs.onRemoved` 同时清理截图缓存与锁定项。

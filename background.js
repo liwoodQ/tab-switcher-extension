@@ -3,17 +3,39 @@
  * 负责管理标签页信息、捕获截图以及处理来自 content script 的消息
  */
 
-// 标签页截图缓存（LRU，最多 50 条）：{ tabId: dataUrl }
-const MAX_SCREENSHOT_CACHE = 50
+// 标签页截图缓存（LRU）：内存 Map + storage.session 持久化。
+// worker 休眠重启会清空内存，但 session 保留；上限 20 条以控制 session 占用。
+const MAX_SCREENSHOT_CACHE = 20
+const SCREENSHOT_KEY = 'screenshotCache'
 const screenshotCache = new Map()
 
-/** 写入截图缓存并淘汰最久未用的条目 */
-function cacheScreenshot(tabId, dataUrl) {
+/** 从 storage.session 恢复截图缓存（worker 重启后首次读取时调用） */
+async function restoreScreenshotCache() {
+  try {
+    const r = await chrome.storage.session.get(SCREENSHOT_KEY)
+    const obj = r[SCREENSHOT_KEY] || {}
+    // 只补内存里没有的，保留本次会话刚抓的新截图
+    for (const [k, v] of Object.entries(obj)) {
+      const id = Number(k)
+      if (!screenshotCache.has(id)) screenshotCache.set(id, v)
+    }
+  } catch {
+    // 存储不可用时静默降级
+  }
+}
+
+/** 写入截图缓存并在容量内持久化到 storage.session */
+async function cacheScreenshot(tabId, dataUrl) {
   // 先删后插，保证最新条目排在 Map 末尾
   screenshotCache.delete(tabId)
   screenshotCache.set(tabId, dataUrl)
   while (screenshotCache.size > MAX_SCREENSHOT_CACHE) {
     screenshotCache.delete(screenshotCache.keys().next().value)
+  }
+  try {
+    await chrome.storage.session.set({[SCREENSHOT_KEY]: Object.fromEntries(screenshotCache)})
+  } catch {
+    // session 容量不足时静默降级：内存缓存仍可用
   }
 }
 
@@ -71,6 +93,8 @@ async function getAllTabs() {
     getBookmarkTitleMap(),
     getPinnedBookmarkTitles(),
   ])
+  // worker 可能刚重启，先从 session 恢复截图缓存再读取
+  await restoreScreenshotCache()
   // 按最近访问时间倒序（Chrome 121+ 的 tab.lastAccessed），同时间按窗口索引
   tabs.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0) || a.index - b.index)
 
@@ -141,9 +165,16 @@ chrome.tabs.onActivated.addListener((activeInfo) => {
   }, 500)
 })
 
-// 监听标签页关闭，清理截图缓存与锁定的书签名
+// 监听标签页关闭，清理截图缓存（内存 + session）与锁定的书签名
 chrome.tabs.onRemoved.addListener((tabId) => {
   screenshotCache.delete(tabId)
+  chrome.storage.session.get(SCREENSHOT_KEY).then((r) => {
+    const obj = r[SCREENSHOT_KEY] || {}
+    if (String(tabId) in obj) {
+      delete obj[String(tabId)]
+      chrome.storage.session.set({[SCREENSHOT_KEY]: obj}).catch(() => {})
+    }
+  })
   getPinnedBookmarkTitles().then((pinned) => {
     const key = String(tabId)
     if (key in pinned) {

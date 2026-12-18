@@ -56,7 +56,7 @@ Chrome / Edge 的 Manifest V3 扩展，键盘驱动的**标签页切换器 + 全
 - **书签名锁定**：切换器的 `bookmarkTitle` 一旦按当前 URL 命中书签就写入 `chrome.storage.session` 的 `TAB_BOOKMARK_KEY`（`tabId → 书签名`），之后该 tab 的 URL 再变也保持锁定名；仅 `chrome.tabs.onRemoved` 时清除。用 `storage.session` 而非内存 Map，是为了 MV3 worker 休眠重启不丢、浏览器关闭自动清空。
 - **内置地址直开**：搜索词符合 `scheme://...`（非 http/https）或 `about:xxx` 时生成 `internal-url` 项 → `executeAction` 发 `OPEN_URL` → `background.js` 用 `chrome.tabs.create` 打开（页面 `window.open` 打不开特权页）。`javascript:/data:/file:/blob:/vbscript:/filesystem:` 在 content 与 background 双侧拒绝。直开失败时 `aliasInternalUrl()` 按 UA 猜分支前缀（Edg→edge、OPR→opera、Quark→quark、Vivaldi→vivaldi、YaBrowser→browser）重试一次。**Chromium 无 API 枚举或读取浏览器私有 scheme 表**，前缀映射仅启发式。
 - **常用内置页面清单**：`search-ui.js` 顶部 `INTERNAL_PAGES`（11 条，`chrome://` 地址 + 中英标题 + 关键词），`matchInternalPages()` 按标题/别名/URL 片段匹配（前缀命中优先，最多 5 条）；结果顺序：URL 直开项 → **内置页面匹配（在标签页之前）** → 标签页 → 书签 → 历史记录 → **网页搜索（固定最后）**。扩展条目只加数据行，不改排序逻辑。
-- **截图**：`captureVisibleTab` 在页面 `complete` 或 tab 激活后 500ms 抓取，jpeg quality 20。缓存用 `Map` 实现 LRU（`cacheScreenshot()`），上限 50 条，淘汰最久未用；只保留当前窗口可见 tab，`chrome://` 等受限页会抛错并被 try/catch 吞掉。
+- **截图**：`captureVisibleTab` 在页面 `complete` 或 tab 激活后 500ms 抓取，jpeg quality 20。**只能抓当前活动 tab**——非活动 tab 从一开始就没有缩略图，回退 favicon 大图，属设计限制不是 bug。缓存用内存 `Map` + `chrome.storage.session`（`SCREENSHOT_KEY`）持久化，上限 20 条（`MAX_SCREENSHOT_CACHE`）以控制 session 占用；`getAllTabs()` 读截图前先 `restoreScreenshotCache()`，worker 休眠重启后截图不丢；`onRemoved` 同时清内存与 session。`chrome://` 等受限页抛错被 try/catch 吞掉。
 - **权限**：`host_permissions: <all_urls>` 是 `captureVisibleTab` 截普通网页的硬性要求，**不可删**；`activeTab` 不触发安装警告、保留。勿引入未使用的权限（如 `scripting`）。
 
 ## 5. 项目约定
