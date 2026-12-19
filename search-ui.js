@@ -397,7 +397,11 @@ class SearchUI {
 
     if (item.type === 'tab') {
       chrome.runtime.sendMessage({action: 'SWITCH_TAB', tabId: item.id})
-    } else if (item.type === 'bookmark' || item.type === 'url' || item.type === 'history') {
+    } else if (item.type === 'bookmark') {
+      // 书签：若对应标签页已打开则切换过去，否则新建
+      const url = this.safeUrl(item.url)
+      if (url) chrome.runtime.sendMessage({action: 'SWITCH_OR_OPEN_URL', url})
+    } else if (item.type === 'url' || item.type === 'history') {
       const url = this.safeUrl(item.url)
       if (url) window.open(url, '_blank', 'noopener,noreferrer')
     } else if (item.type === 'internal-url') {

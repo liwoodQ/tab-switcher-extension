@@ -38,7 +38,8 @@ Chrome / Edge 的 Manifest V3 扩展，键盘驱动的**标签页切换器 + 全
   | `GET_TABS` | `{tabs}`（含 screenshot 缩略图、favicon、active、`bookmarkTitle`） | 打开切换器 |
   | `GET_ALL_TABS` | `{tabs}` | 搜索面板初始数据 |
   | `SEARCH` | `{tabs, bookmarks, history}` 各最多 5 条 | 综合搜索，URL 去重 |
-  | `SWITCH_TAB` | `{success}` | 切 tab，跨窗口时聚焦窗口 |
+  | `SWITCH_TAB` | `{success}` | 切 tab，跨窗口时聚焦窗口（走 `activateTab()`） |
+  | `SWITCH_OR_OPEN_URL` | `{switched, opened}` | 书签结果专用：按 `normalizeUrlForMatch()` 匹配已打开 tab，命中则切换，否则新建 |
   | `OPEN_URL` | `{success}` | `chrome.tabs.create` 打开内置/自定义协议地址（`chrome://`、`edge://`、`quark://`、`about:` 等） |
 
   反向消息（background → content）：`TOGGLE_SEARCH`，由 `chrome.commands` 的 `open-search` 命令触发（background 用 `chrome.tabs.sendMessage` 发给当前 tab），content 收到后调用 `toggleSearchUI()`。

@@ -2,7 +2,17 @@
 
 > 基于 git 历史（`b4269e9` → `3e1c889`）与当前源码整理。最近更新：2026-12-17。
 
-## 当前版本：v1.1.15（书签/历史结果左侧显示站点 favicon，2026-12-19）
+## 当前版本：v1.1.16（书签结果命中已打开标签页时直接切换，2026-12-19）
+
+- 现象：搜索到书签时，即使对应标签页已打开仍会新建标签页。
+- 方案：
+  - `background.js` 新增 `SWITCH_OR_OPEN_URL` 消息：按规范化 URL 在 `chrome.tabs.query({})` 中找匹配，命中则 `activateTab()` 切换（跨窗口聚焦），否则 `tabs.create()` 新建。
+  - 新增 `normalizeUrlForMatch()`：去 hash、去路径末尾斜杠（根路径除外）、协议/host 小写；不清理 query（避免误切）。新增 `activateTab()` 抽出原 `SWITCH_TAB` 的跨窗口聚焦逻辑复用。
+  - `search-ui.js`：`executeAction` 中 bookmark 类型改走 `SWITCH_OR_OPEN_URL`（url/history 保持 `window.open` 原行为）。
+  - background 侧再守一层协议校验（仅 http/https）。
+- 验证：4 个 JS `node --check` 通过；URL 规范化冒烟 6/6（hash/尾斜杠/大小写归一，query 不同不误切）。
+
+## 历史版本：v1.1.15（书签/历史结果左侧显示站点 favicon，2026-12-19）
 
 - 现象：书签/历史结果左侧与右侧都是来源图标（书签/历史），重复。
 - 方案：左侧改用 Chrome 内置 favicon 服务 `chrome-extension://<id>/_favicon/?pageUrl=...&size=32`（读浏览器本地缓存，**不发第三方请求**）；右侧 `source-badge` 保留来源标记，职责分离。

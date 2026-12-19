@@ -184,6 +184,32 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   })
 })
 
+/**
+ * URL 规范化：用于"书签是否已打开"的匹配。
+ * 只做保守处理——去 hash、去路径末尾斜杠（根路径除外）、协议与 host 小写；不清理 query（避免误切）。
+ */
+function normalizeUrlForMatch(url) {
+  if (typeof url !== 'string' || !url) return ''
+  try {
+    const u = new URL(url)
+    let path = u.pathname
+    if (path.length > 1 && path.endsWith('/')) path = path.slice(0, -1)
+    return `${u.protocol.toLowerCase()}//${u.host.toLowerCase()}${path}${u.search}`
+  } catch {
+    return url.split('#')[0].replace(/\/$/, '').toLowerCase()
+  }
+}
+
+/** 激活指定标签页：若在其他窗口则同时聚焦该窗口 */
+function activateTab(tabId) {
+  chrome.tabs.update(tabId, {active: true})
+  chrome.tabs.get(tabId, (tab) => {
+    if (tab && tab.windowId !== chrome.windows.WINDOW_ID_CURRENT) {
+      chrome.windows.update(tab.windowId, {focused: true})
+    }
+  })
+}
+
 /** 允许通过 OPEN_URL 打开的地址：安全 scheme:// 或 about:，拒绝可执行/本地协议 */
 function isOpenableInternalUrl(url) {
   if (typeof url !== 'string' || !url) return false
@@ -259,15 +285,33 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     return true
   }
 
+  // 书签/链接：若对应标签页已打开则切换过去，否则新建
+  if (request.action === 'SWITCH_OR_OPEN_URL') {
+    const url = typeof request.url === 'string' ? request.url.trim() : ''
+    // 只接受 http/https（content 侧已用 safeUrl 校验，这里再守一层）
+    if (!/^https?:\/\//i.test(url)) {
+      sendResponse({switched: false, opened: false})
+      return true
+    }
+    const target = normalizeUrlForMatch(url)
+    chrome.tabs.query({}, (tabs) => {
+      const match = target ? tabs.find((t) => normalizeUrlForMatch(t.url || '') === target) : null
+      if (match && match.id != null) {
+        activateTab(match.id)
+        sendResponse({switched: true, tabId: match.id})
+        return
+      }
+      // 无匹配：新建标签页
+      chrome.tabs.create({url}, (tab) => {
+        sendResponse({switched: false, opened: !chrome.runtime.lastError && !!tab})
+      })
+    })
+    return true
+  }
+
   if (request.action === 'SWITCH_TAB') {
     if (request.tabId) {
-      chrome.tabs.update(request.tabId, {active: true})
-      // 如果不在当前窗口，可能还需要切换窗口
-      chrome.tabs.get(request.tabId, (tab) => {
-        if (tab && tab.windowId !== chrome.windows.WINDOW_ID_CURRENT) {
-          chrome.windows.update(tab.windowId, {focused: true})
-        }
-      })
+      activateTab(request.tabId)
     }
     sendResponse({success: true})
   }
