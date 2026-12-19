@@ -13,9 +13,22 @@ import {fileURLToPath} from 'node:url'
 const ROOT = path.dirname(fileURLToPath(import.meta.url))
 const results = []
 const ok = (name, pass, detail = '') => results.push({name, pass: !!pass, detail})
+const safeOk = (name, fn) => {
+  try {
+    const r = fn()
+    if (Array.isArray(r)) ok(name, r[0], r[1] || '')
+    else ok(name, !!r)
+  } catch (e) {
+    ok(name, false, e.message)
+  }
+}
+// 主沙箱可观测的浏览器调用（批次 A 行为断言用）
+const sentMessages = []
+const openCalls = []
+let storageReply = {}
 
-// ---- 1. 语法检查（四个 JS）----
-for (const f of ['background.js', 'content.js', 'search-ui.js', 'options.js']) {
+// ---- 1. 语法检查（五个 JS）----
+for (const f of ['shared.js', 'background.js', 'content.js', 'search-ui.js', 'options.js']) {
   try {
     execFileSync(process.execPath, ['--check', path.join(ROOT, f)], {stdio: 'pipe'})
     ok(`syntax: ${f}`, true)
@@ -45,14 +58,14 @@ if (manifest) {
 // ---- 3. 用 vm 加载真实源码（mock 浏览器 API）----
 const chrome = {
   storage: {
-    sync: {get: (_k, cb) => cb && cb({})},
+    sync: {get: (_k, cb) => cb && cb(storageReply)},
     onChanged: {addListener() {}},
     session: {get: () => Promise.resolve({}), set: () => Promise.resolve()},
   },
   runtime: {
     onMessage: {addListener() {}},
     onCommand: {addListener() {}},
-    sendMessage: () => {},
+    sendMessage: (msg) => { sentMessages.push(msg) },
     getURL: (p) => `chrome-extension://fake/${p}`,
     lastError: undefined,
   },
@@ -81,16 +94,19 @@ const document = {
   getElementById: () => stubEl(),
   querySelectorAll: () => [],
   createElement: () => stubEl(),
+  createTextNode: (text) => ({nodeType: 3, textContent: String(text)}),
+  hidden: false,
   body: {appendChild() {}},
 }
 const ctx = vm.createContext({
   chrome, document, console,
+  window: {focus() {}, addEventListener() {}, open: (...args) => openCalls.push(args)},
   navigator: {platform: 'Win32', userAgent: 'Mozilla/5.0 Chrome/120 Safari/537.36'},
   URL, Map, Set, Promise, Object, Array, JSON, String, Number, Date, Math, RegExp, Error,
   setTimeout, clearTimeout,
 })
 let loaded = true
-for (const f of ['background.js', 'content.js', 'search-ui.js']) {
+for (const f of ['shared.js', 'background.js', 'content.js', 'search-ui.js']) {
   try {
     vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8'), ctx, {filename: f})
   } catch (e) {
@@ -154,8 +170,8 @@ if (loaded) {
 
 // ---- 5b. 平台自适应默认快捷键（Windows=Alt, macOS=Command）----
 if (loaded) {
-  const tab = get('DEFAULT_TAB_SHORTCUT')
-  const search = get('DEFAULT_SEARCH_SHORTCUT')
+  const tab = get('Shared.DEFAULT_TAB_SHORTCUT')
+  const search = get('Shared.DEFAULT_SEARCH_SHORTCUT')
   ok('Windows 默认切换键 Alt+E',
     tab.modifiers.length === 1 && tab.modifiers[0] === 'altKey' && tab.code === 'KeyE',
     JSON.stringify(tab))
@@ -163,13 +179,13 @@ if (loaded) {
     search.modifiers.length === 1 && search.modifiers[0] === 'altKey' && search.code === 'KeyD',
     JSON.stringify(search))
   // 迁移：旧 Command 默认值被判为 legacy，应回落到平台默认
-  const legacy = get('isLegacyDefault')
+  const legacy = get('Shared.isLegacyDefault')
   ok('旧 Command 默认值被识别为 legacy（触发迁移）',
-    legacy({modifiers: ['metaKey'], key: 'e', code: 'KeyE'}, get('LEGACY_TAB_SHORTCUTS')) === true &&
-    legacy({modifiers: ['metaKey'], key: 'd', code: 'KeyD'}, get('LEGACY_SEARCH_SHORTCUTS')) === true)
+    legacy({modifiers: ['metaKey'], key: 'e', code: 'KeyE'}, get('Shared.LEGACY_TAB_SHORTCUTS')) === true &&
+    legacy({modifiers: ['metaKey'], key: 'd', code: 'KeyD'}, get('Shared.LEGACY_SEARCH_SHORTCUTS')) === true)
   // 用户自定义值不应被误判为 legacy
   ok('用户自定义快捷键不被误判为 legacy',
-    legacy({modifiers: ['ctrlKey'], key: 'k', code: 'KeyK'}, get('LEGACY_TAB_SHORTCUTS')) === false)
+    legacy({modifiers: ['ctrlKey'], key: 'k', code: 'KeyK'}, get('Shared.LEGACY_TAB_SHORTCUTS')) === false)
 }
 
 // ---- 5c. macOS 平台走 Command 默认 ----
@@ -177,13 +193,16 @@ if (loaded) {
   try {
     const macCtx = vm.createContext({
       chrome, document, console,
+      window: {focus() {}, addEventListener() {}},
       navigator: {platform: 'MacIntel', userAgent: 'Mozilla/5.0 Chrome/120 Safari/537.36'},
       URL, Map, Set, Promise, Object, Array, JSON, String, Number, Date, Math, RegExp, Error,
       setTimeout, clearTimeout,
     })
+    // IS_MAC 在加载时求值，shared.js 必须先于 content.js
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'shared.js'), 'utf8'), macCtx, {filename: 'shared.js(mac)'})
     vm.runInContext(fs.readFileSync(path.join(ROOT, 'content.js'), 'utf8'), macCtx, {filename: 'content.js(mac)'})
-    const macTab = vm.runInContext('DEFAULT_TAB_SHORTCUT', macCtx)
-    const macSearch = vm.runInContext('DEFAULT_SEARCH_SHORTCUT', macCtx)
+    const macTab = vm.runInContext('Shared.DEFAULT_TAB_SHORTCUT', macCtx)
+    const macSearch = vm.runInContext('Shared.DEFAULT_SEARCH_SHORTCUT', macCtx)
     ok('macOS 默认切换键 Command+E',
       macTab.modifiers[0] === 'metaKey' && macTab.code === 'KeyE', JSON.stringify(macTab))
     ok('macOS 默认搜索键 Command+D',
@@ -228,15 +247,88 @@ if (loaded) {
 // ---- 8. isValidShortcut 形状校验（抓 sync 数据缺字段）----
 for (const f of ['content.js', 'options.js']) {
   try {
-    const src = fs.readFileSync(path.join(ROOT, f), 'utf8')
-    const c = vm.createContext({chrome, document, console, navigator: {platform: 'Win32'}, URL, Map, Set, Promise, Object, Array, JSON, String, Number, Date, Math, RegExp, Error, setTimeout})
-    vm.runInContext(src, c, {filename: f})
-    const valid = vm.runInContext('isValidShortcut', c)
+    const c = vm.createContext({chrome, document, console, window: {focus() {}, addEventListener() {}}, navigator: {platform: 'Win32'}, URL, Map, Set, Promise, Object, Array, JSON, String, Number, Date, Math, RegExp, Error, setTimeout})
+    // 两个脚本都引用 Shared，必须先加载共享脚本
+    for (const dep of ['shared.js', f]) {
+      vm.runInContext(fs.readFileSync(path.join(ROOT, dep), 'utf8'), c, {filename: dep})
+    }
+    const valid = vm.runInContext('Shared.isValidShortcut', c)
     ok(`${f}: isValidShortcut 拒绝缺字段`,
       valid({modifiers: ['metaKey'], code: 'KeyD'}) === false && valid(null) === false &&
       valid({modifiers: ['metaKey'], key: 'd', code: 'KeyD'}) === true)
   } catch (e) {
     ok(`${f}: isValidShortcut 校验`, false, e.message)
+  }
+}
+
+// ---- 8b. FUNC-02/03：共享脚本 shared.js 抽取 ----
+{
+  const read = (f) => { try { return fs.readFileSync(path.join(ROOT, f), 'utf8') } catch { return '' } }
+  const srcShared = read('shared.js')
+  const srcContent = read('content.js')
+  const srcOptions = read('options.js')
+  const srcSearchUI = read('search-ui.js')
+
+  let shared = null
+  try { shared = get('Shared') } catch { /* noop */ }
+  const KEYS = [
+    'IS_MAC', 'DEFAULT_TAB_SHORTCUT', 'DEFAULT_SEARCH_SHORTCUT',
+    'LEGACY_TAB_SHORTCUTS', 'LEGACY_SEARCH_SHORTCUTS', 'DEFAULT_ICON',
+    'isLegacyDefault', 'isValidShortcut', 'shortcutsEqual',
+  ]
+  ok('Shared: 九个共享字段全部导出',
+    !!shared && KEYS.every((k) => k in shared),
+    shared ? KEYS.filter((k) => !(k in shared)).join(',') : 'Shared 未定义')
+
+  const shape = (s) => !!s && typeof s === 'object' && !('display' in s) &&
+    Array.isArray(s.modifiers) && typeof s.key === 'string' && typeof s.code === 'string'
+  ok('Shared: 默认值/旧值/图标/工具函数形状正确（默认值无 display）',
+    !!shared && shape(shared.DEFAULT_TAB_SHORTCUT) && shape(shared.DEFAULT_SEARCH_SHORTCUT) &&
+    Array.isArray(shared.LEGACY_TAB_SHORTCUTS) && Array.isArray(shared.LEGACY_SEARCH_SHORTCUTS) &&
+    typeof shared.IS_MAC === 'boolean' && typeof shared.DEFAULT_ICON === 'string' &&
+    shared.DEFAULT_ICON.startsWith('data:image/svg+xml;base64,') &&
+    ['isLegacyDefault', 'isValidShortcut', 'shortcutsEqual'].every((k) => typeof shared[k] === 'function'))
+
+  const eq = shared && shared.shortcutsEqual
+  ok('Shared.shortcutsEqual: 忽略 display/修饰键顺序，key/code 大小写不敏感',
+    typeof eq === 'function' &&
+    eq({modifiers: ['altKey', 'shiftKey'], key: 'E', code: 'KeyE', display: 'Alt + E'},
+      {modifiers: ['shiftKey', 'altKey'], key: 'e', code: 'keye'}) === true &&
+    eq({modifiers: ['altKey'], key: 'e', code: 'KeyE'},
+      {modifiers: ['metaKey'], key: 'e', code: 'KeyE'}) === false)
+
+  // 从 Shared 反推 base64，避免 check.mjs 里再存一份 546 字符副本
+  const iconB64 = shared && typeof shared.DEFAULT_ICON === 'string'
+    ? shared.DEFAULT_ICON.replace(/^data:image\/svg\+xml;base64,/, '') : ''
+  for (const [name, src] of [['content.js', srcContent], ['options.js', srcOptions]]) {
+    const banned = ['const IS_MAC =', 'function isValidShortcut', 'function isLegacyDefault', 'const DEFAULT_ICON =']
+    if (iconB64) banned.push(iconB64)
+    const hits = banned.filter((s) => src.includes(s))
+    ok(`${name}: 共享常量/函数与图标 base64 已移除`, hits.length === 0, hits.map((s) => s.slice(0, 40)).join(','))
+    ok(`${name}: 引用统一走 Shared.`, src.includes('Shared.'))
+  }
+
+  ok('DEFAULT_ICON base64 在 shared/content/search-ui 三文件只出现一次',
+    !!iconB64 && [srcShared, srcContent, srcSearchUI].reduce((n, s) => n + s.split(iconB64).length - 1, 0) === 1)
+
+  let jsOrder = []
+  try { jsOrder = JSON.parse(read('manifest.json')).content_scripts?.[0]?.js || [] } catch { /* noop */ }
+  const iShared = jsOrder.indexOf('shared.js')
+  ok('manifest: 注入顺序 shared.js < search-ui.js < content.js',
+    iShared === 0 && iShared < jsOrder.indexOf('search-ui.js') &&
+    jsOrder.indexOf('search-ui.js') < jsOrder.indexOf('content.js'), jsOrder.join(','))
+  const html = read('options.html')
+  const iHtmlShared = html.indexOf('<script src="shared.js"></script>')
+  const iHtmlOptions = html.indexOf('<script src="options.js"></script>')
+  ok('options.html: shared.js 脚本先于 options.js',
+    iHtmlShared >= 0 && iHtmlOptions >= 0 && iHtmlShared < iHtmlOptions,
+    `shared=${iHtmlShared} options=${iHtmlOptions}`)
+
+  try {
+    ok('DEFAULT_ICON: Shared 与 SearchUI.getDefaultIcon 一致',
+      !!shared && !!SearchUI && shared.DEFAULT_ICON === SearchUI.prototype.getDefaultIcon.call({}))
+  } catch (e) {
+    ok('DEFAULT_ICON: Shared 与 SearchUI.getDefaultIcon 一致', false, e.message)
   }
 }
 
@@ -303,9 +395,11 @@ const keyEvent = (key, extra = {}) => Object.assign({
 /** 加载 content.js（可选一并加载 search-ui.js），提供可观测的 chrome / DOM 桩 */
 const contentHarness = ({tabs = [], lastError, loadSearchUI = false, switchOk = true} = {}) => {
   const sent = []
+  const windowListeners = {}
+  let onMessage = null
   const cch = {
     id: 'fake', lastError: undefined,
-    onMessage: {addListener() {}}, onCommand: {addListener() {}},
+    onMessage: {addListener(fn) { onMessage = fn }}, onCommand: {addListener() {}},
     getURL: (p) => `chrome-extension://fake/${p}`,
     sendMessage(msg, cb) {
       sent.push(msg)
@@ -331,16 +425,23 @@ const contentHarness = ({tabs = [], lastError, loadSearchUI = false, switchOk = 
     i18n: {getMessage: (k) => k},
   }
   const documentMock = {
-    body: makeEl('body'), listeners: {},
+    body: makeEl('body'), listeners: {}, hidden: false,
     createElement: (tag) => makeEl(tag),
     addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn) },
   }
   const c = vm.createContext({
-    chrome: chromeMock, document: documentMock, console, window: {focus() {}},
+    chrome: chromeMock, document: documentMock, console,
+    window: {
+      focus() {},
+      addEventListener(type, fn) { (windowListeners[type] ||= []).push(fn) },
+      open: (...args) => openCalls.push(args),
+    },
     navigator: {platform: 'Win32', userAgent: 'Chrome/120'},
     URL, Map, Set, Promise, Object, Array, JSON, String, Number, Date, Math, RegExp, Error,
     setTimeout, clearTimeout,
   })
+  // 共享脚本必须最先加载：content.js / search-ui.js 均在顶层引用 Shared
+  vm.runInContext(fs.readFileSync(path.join(ROOT, 'shared.js'), 'utf8'), c, {filename: 'shared.js(test)'})
   if (loadSearchUI) {
     vm.runInContext(fs.readFileSync(path.join(ROOT, 'search-ui.js'), 'utf8'), c, {filename: 'search-ui.js(test)'})
   }
@@ -349,7 +450,20 @@ const contentHarness = ({tabs = [], lastError, loadSearchUI = false, switchOk = 
     sent,
     run: (expr) => vm.runInContext(expr, c),
     container: () => vm.runInContext('overlayElement.shadowRoot.getElementById("switcher-container")', c),
+    fireRuntime: (req) => onMessage && onMessage(req, {}, () => {}),
+    fireWindow: (type) => (windowListeners[type] || []).forEach((fn) => fn()),
+    fireDocument: (type) => (documentMock.listeners[type] || []).forEach((fn) => fn()),
+    setHidden: (v) => { documentMock.hidden = !!v },
   }
+}
+
+// FUNC-02/03：content 侧危险协议回退必须使用共享图标
+try {
+  const h = contentHarness()
+  ok('safeIconUrl: javascript: 回退 Shared.DEFAULT_ICON',
+    h.run('safeIconUrl')('javascript:x') === get('Shared.DEFAULT_ICON'))
+} catch (e) {
+  ok('safeIconUrl: javascript: 回退 Shared.DEFAULT_ICON', false, e.message)
 }
 
 // UX-01：卡片 click 绑定 + 点击切换
@@ -496,6 +610,319 @@ try {
 } catch (e) {
   ok('FUNC-01: 版本一致性', false, e.message)
 }
+
+// ---- 10b. 批次 A 修复断言（UX-06 / FUNC-06 / FUNC-07 / FUNC-04 / FUNC-08 / UX-03 / UX-05）----
+const SRC_SHARED = fs.readFileSync(path.join(ROOT, 'shared.js'), 'utf8')
+const SRC_SEARCH_UI = fs.readFileSync(path.join(ROOT, 'search-ui.js'), 'utf8')
+const SRC_OPTIONS = fs.readFileSync(path.join(ROOT, 'options.js'), 'utf8')
+const SRC_HTML = fs.readFileSync(path.join(ROOT, 'options.html'), 'utf8')
+const SRC_SEARCH_CSS = fs.readFileSync(path.join(ROOT, 'search.css'), 'utf8')
+
+// UX-06：i18n 新键与硬编码清理
+{
+  const en = JSON.parse(fs.readFileSync(path.join(ROOT, '_locales/en/messages.json'), 'utf8'))
+  const zh = JSON.parse(fs.readFileSync(path.join(ROOT, '_locales/zh_CN/messages.json'), 'utf8'))
+  const newKeys = ['needModifierKey', 'shortcutTabHint', 'shortcutSearchHint', 'engineUrlInvalid']
+  ok('UX-06/FUNC-06: 四个新 i18n 键 en/zh 双写', newKeys.every((k) => !!en[k]?.message && !!zh[k]?.message))
+  ok('UX-06: en 新文案无 CJK 字面量', newKeys.every((k) => !/[\u4e00-\u9fff]/.test(en[k]?.message || '')))
+  ok('UX-06: 两处 hint 带 i18n id 且保留中文降级',
+    SRC_HTML.includes('id="i18n-shortcutTabHint"') && SRC_HTML.includes('id="i18n-shortcutSearchHint"') &&
+    /id="i18n-shortcutTabHint"[^>]*>[\s\S]*?[\u4e00-\u9fff]/.test(SRC_HTML) &&
+    /id="i18n-shortcutSearchHint"[^>]*>[\s\S]*?[\u4e00-\u9fff]/.test(SRC_HTML))
+  ok('UX-06: 录制提示改走 i18n，源码无硬编码提示',
+    SRC_OPTIONS.includes("getMessage('needModifierKey')") && !SRC_OPTIONS.includes('请包含至少一个修饰键'))
+  ok('UX-06: applyI18n 跳过 engineHint 且不用 innerHTML',
+    SRC_OPTIONS.includes("'i18n-searchEngineHint'") && SRC_OPTIONS.includes('renderEngineHint') &&
+    !/\.innerHTML\s*=/.test(SRC_OPTIONS))
+  safeOk('FUNC-06: options.html 含 .status.error 红色样式', () =>
+    /\.status\.error\s*\{[^}]*#b91c1c[^}]*#fef2f2/.test(SRC_HTML))
+  safeOk('UX-03: search.css 含遮罩样式与限定作用域的 .hidden 规则', () =>
+    /#search-backdrop\s*\{[^}]*position:\s*fixed/.test(SRC_SEARCH_CSS) &&
+    /z-index:\s*2147483646/.test(SRC_SEARCH_CSS) &&
+    /#search-backdrop\.hidden\s*,\s*#search-container\.hidden\s*\{[^}]*display:\s*none\s*!important/.test(SRC_SEARCH_CSS) &&
+    !/(?:^|\n)\s*\.hidden\s*\{/.test(SRC_SEARCH_CSS))
+}
+
+/** options.js 沙箱：可观测 classList / storage.set / 定时器，i18n 读真实 en 文案 */
+const optionsHarness = () => {
+  const en = JSON.parse(fs.readFileSync(path.join(ROOT, '_locales/en/messages.json'), 'utf8'))
+  const setCalls = []
+  const timers = []
+  const els = {}
+  const mk = (id) => {
+    const classes = new Set()
+    return {
+      id, textContent: '', value: '', placeholder: '', style: {}, listeners: {}, children: [],
+      classList: {
+        add: (...cs) => cs.forEach((c) => classes.add(c)),
+        remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+        toggle: (c, force) => {
+          const on = force === undefined ? !classes.has(c) : !!force
+          if (on) classes.add(c)
+          else classes.delete(c)
+          return on
+        },
+        contains: (c) => classes.has(c),
+      },
+      appendChild(child) { this.children.push(child); return child },
+      addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn) },
+      querySelector(sel) { return els[sel.slice(1)] || null },
+      focus() { this.focused = true }, blur() {},
+    }
+  }
+  for (const id of [
+    'recorder-tab', 'shortcut-display-tab', 'recorder-search', 'shortcut-display-search',
+    'save', 'status', 'i18n-saved', 'search-engine-url', 'i18n-searchEngineHint',
+  ]) els[id] = mk(id)
+  const documentMock = {
+    getElementById: (id) => els[id] || null,
+    querySelectorAll: () => [],
+    createElement: (tag) => mk(`created-${tag}`),
+    createTextNode: (text) => ({nodeType: 3, textContent: String(text)}),
+    addEventListener() {}, title: '',
+  }
+  const chromeMock = {
+    i18n: {getMessage: (k) => (en[k] && en[k].message) || '', getUILanguage: () => 'en'},
+    storage: {
+      sync: {get: (_k, cb) => cb && cb({}), set: (data, cb) => { setCalls.push(data); if (cb) cb() }},
+    },
+  }
+  const c = vm.createContext({
+    chrome: chromeMock, document: documentMock, console,
+    navigator: {platform: 'Win32', userAgent: 'Chrome/120'},
+    URL, Map, Set, Promise, Object, Array, JSON, String, Number, Date, Math, RegExp, Error,
+    setTimeout: (fn, ms) => { timers.push({fn, ms}); return timers.length }, clearTimeout: () => {},
+  })
+  vm.runInContext(SRC_SHARED, c, {filename: 'shared.js(test)'})
+  vm.runInContext(SRC_OPTIONS, c, {filename: 'options.js(test)'})
+  return {
+    els, setCalls, timers, en,
+    run: (expr) => vm.runInContext(expr, c),
+    clickSave: () => els.save.listeners.click[0](),
+  }
+}
+
+safeOk('UX-06: applyI18n 把 %s 重建为 span.kbd-key', () => {
+  const h = optionsHarness()
+  const hint = h.els['i18n-searchEngineHint']
+  const spans = hint.children.filter((n) => n.className === 'kbd-key')
+  const texts = hint.children.filter((n) => n.nodeType === 3)
+  return [
+    spans.length === 1 && spans[0].textContent === '%s' &&
+    texts.some((n) => n.textContent.includes('placeholder')),
+    `spans=${spans.length} texts=${texts.length}`,
+  ]
+})
+
+safeOk('FUNC-06: isValidEngineUrl 用例表', () => {
+  const valid = optionsHarness().run('isValidEngineUrl')
+  const cases = [
+    ['', true], ['https://a.com/?q=%s', true], ['https://%s.example.com', true],
+    ['https://a.com/?q=x', false], ['javascript:alert(%s)', false], ['https://', false],
+  ]
+  const bad = cases.filter(([input, want]) => valid(input) !== want)
+  return [bad.length === 0, JSON.stringify(bad)]
+})
+
+safeOk('FUNC-06: showStatus 错误态/成功态与 2s 定时器', () => {
+  const h = optionsHarness()
+  h.run('showStatus')('oops', true)
+  const err = h.els.status.classList.contains('error') && h.els.status.classList.contains('show') &&
+    h.els['i18n-saved'].textContent === 'oops' && h.timers.some((t) => t.ms === 2000)
+  h.run('showStatus')('done', false)
+  const okState = !h.els.status.classList.contains('error') && h.els['i18n-saved'].textContent === 'done'
+  return [err && okState, `err=${err} ok=${okState}`]
+})
+
+safeOk('FUNC-06: 非法引擎 URL 不写 sync 且聚焦输入框', () => {
+  const h = optionsHarness()
+  h.els['search-engine-url'].value = 'https://a.com/?q=x'
+  h.clickSave()
+  return [
+    h.setCalls.length === 0 && h.els['search-engine-url'].focused === true &&
+    h.els['i18n-saved'].textContent === h.en.engineUrlInvalid.message &&
+    h.els.status.classList.contains('error'),
+    `setCalls=${h.setCalls.length}`,
+  ]
+})
+
+safeOk('FUNC-06: 合法引擎 URL 写 sync 并提示成功', () => {
+  const h = optionsHarness()
+  h.els['search-engine-url'].value = 'https://a.com/?q=%s'
+  h.clickSave()
+  return [
+    h.setCalls.length === 1 && h.setCalls[0].searchEngineUrl === 'https://a.com/?q=%s' &&
+    h.els['i18n-saved'].textContent === h.en.saved.message && !h.els.status.classList.contains('error'),
+    `setCalls=${h.setCalls.length}`,
+  ]
+})
+
+safeOk('FUNC-07: isUrl 锚定结尾用例表', () => {
+  const isUrl = SearchUI.prototype.isUrl.bind({})
+  const cases = [
+    ['https://example.com', true], ['http://a.com:8080/p?q=1', true],
+    ['EXAMPLE.COM', true], ['sub.example.com:8080/a/b?q=1', true], ['  example.com  ', true],
+    ['', false], ['   ', false], ['example.com extra', false], ['https://example.com/x y', false],
+    ['javascript:alert(1)', false], ['https://', false], ['a.b', false], ['foo', false],
+  ]
+  const bad = cases.filter(([input, want]) => isUrl(input) !== want)
+  return [bad.length === 0, JSON.stringify(bad)]
+})
+
+safeOk('FUNC-04: history 项走 SWITCH_OR_OPEN_URL，不调 window.open', () => {
+  sentMessages.length = 0
+  openCalls.length = 0
+  const self = {
+    items: [{type: 'history', id: 1, url: 'https://h.com/x'}], selectedIndex: 0,
+    safeUrl: SearchUI.prototype.safeUrl, hide() {},
+  }
+  SearchUI.prototype.executeAction.call(self)
+  return [
+    sentMessages.some((m) => m.action === 'SWITCH_OR_OPEN_URL' && m.url === 'https://h.com/x') && openCalls.length === 0,
+    `${JSON.stringify(sentMessages)} opens=${openCalls.length}`,
+  ]
+})
+
+safeOk('FUNC-04: 用户手输 url 项仍用 window.open', () => {
+  sentMessages.length = 0
+  openCalls.length = 0
+  const self = {
+    items: [{type: 'url', url: 'https://u.com'}], selectedIndex: 0,
+    safeUrl: SearchUI.prototype.safeUrl, hide() {},
+  }
+  SearchUI.prototype.executeAction.call(self)
+  return [openCalls.length === 1 && !sentMessages.some((m) => m.action === 'SWITCH_OR_OPEN_URL'), `opens=${JSON.stringify(openCalls)}`]
+})
+
+safeOk('FUNC-06: 搜索引擎旧数据缺 %s 时回退默认 URL', () => {
+  sentMessages.length = 0
+  openCalls.length = 0
+  const self = {
+    items: [{type: 'search-engine', url: 'hi'}], selectedIndex: 0,
+    safeUrl: SearchUI.prototype.safeUrl, hide() {},
+  }
+  try {
+    storageReply = {searchEngineUrl: 'https://old.example/?q=abc'}
+    SearchUI.prototype.executeAction.call(self)
+    const badString = openCalls.length === 1 && openCalls[0][0].includes('google.com/search?q=hi')
+    openCalls.length = 0
+    storageReply = {searchEngineUrl: {bad: 'shape'}}
+    SearchUI.prototype.executeAction.call(self)
+    const badShape = openCalls.length === 1 && openCalls[0][0].includes('google.com/search?q=hi')
+    return [badString && badShape, JSON.stringify(openCalls)]
+  } finally {
+    storageReply = {}
+  }
+})
+
+safeOk('FUNC-08: 去重常量/repeat 守卫已落地', () =>
+  SRC_CONTENT.includes('const SEARCH_TOGGLE_DEDUPE_MS = 120') &&
+  SRC_CONTENT.includes('if (event.repeat) return') &&
+  /function tryToggleSearch\(\)/.test(SRC_CONTENT) &&
+  !/function toggleSearchUI\(\)\s*\{\s*lastSearchToggleAt/.test(SRC_CONTENT))
+
+safeOk('FUNC-08: tryToggleSearch 两入口互抑制', () => {
+  const h = contentHarness()
+  h.run('lastSearchToggleAt = 0')
+  h.run('__toggleCalls = 0')
+  h.run('toggleSearchUI = function () { __toggleCalls++ }')
+  const first = h.run('tryToggleSearch()')
+  const second = h.run('tryToggleSearch()')
+  h.fireRuntime({action: 'TOGGLE_SEARCH'})
+  const calls = h.run('__toggleCalls')
+  return [first === true && second === false && calls === 1, `first=${first} second=${second} calls=${calls}`]
+})
+
+safeOk('FUNC-08: event.repeat 不触发切换/搜索', () => {
+  const h = contentHarness()
+  h.run('lastSearchToggleAt = 0')
+  h.run('__toggleCalls = 0')
+  h.run('toggleSearchUI = function () { __toggleCalls++ }')
+  h.run('handleKeydown')(keyEvent('d', {code: 'KeyD', altKey: true, repeat: true}))
+  h.run('handleKeydown')(keyEvent('e', {code: 'KeyE', altKey: true, repeat: true}))
+  const calls = h.run('__toggleCalls')
+  return [calls === 0 && h.run('isOverlayVisible') === false, `calls=${calls}`]
+})
+
+/** search-ui.js 沙箱：可观测遮罩点击与扩展失效守卫 */
+const searchUIHarness = ({alive = 'yes'} = {}) => {
+  const root = makeEl('div')
+  const sent = []
+  const opens = []
+  const chromeMock = {
+    id: 'fake',
+    runtime: {
+      getURL: (p) => `chrome-extension://fake/${p}`,
+      sendMessage: (msg, cb) => { sent.push(msg); if (cb) cb({tabs: []}) },
+      onMessage: {addListener() {}},
+    },
+    i18n: {getMessage: (k) => k, getUILanguage: () => 'en'},
+    storage: {sync: {get: (_k, cb) => cb && cb({})}},
+  }
+  const c = vm.createContext({
+    chrome: chromeMock,
+    document: {
+      createElement: (tag) => makeEl(tag), createElementNS: () => makeEl(),
+      addEventListener() {}, body: root,
+    },
+    console,
+    window: {focus() {}, open: (...args) => opens.push(args), addEventListener() {}},
+    navigator: {platform: 'Win32', userAgent: 'Chrome/120', language: 'en'},
+    URL, Map, Set, Promise, Object, Array, JSON, String, Number, Date, Math, RegExp, Error,
+    setTimeout, clearTimeout,
+  })
+  vm.runInContext(SRC_SHARED, c, {filename: 'shared.js(test)'})
+  if (alive === 'yes' || alive === 'dead') {
+    vm.runInContext(`var aliveFlag = ${alive === 'yes'}; function isExtensionAlive() { return aliveFlag }`, c)
+  }
+  vm.runInContext(SRC_SEARCH_UI, c, {filename: 'search-ui.js(test)'})
+  const ui = vm.runInContext('new SearchUI(document.body)', c)
+  return {
+    root, ui, sent, opens,
+    backdrop: () => root.children.find((el) => el.id === 'search-backdrop'),
+    setAlive: (v) => vm.runInContext(`aliveFlag = ${!!v}`, c),
+  }
+}
+
+safeOk('UX-03: 遮罩创建并随 show/hide 切换 hidden', () => {
+  const h = searchUIHarness()
+  const backdrop = h.backdrop()
+  if (!backdrop) return [false, '未创建 #search-backdrop']
+  const initial = backdrop.classList.contains('hidden')
+  h.ui.show()
+  const shown = !backdrop.classList.contains('hidden') && h.ui.isVisible === true
+  backdrop.listeners.click[0]()
+  const closed = h.ui.isVisible === false && backdrop.classList.contains('hidden')
+  return [initial && shown && closed, `initial=${initial} shown=${shown} closed=${closed}`]
+})
+
+safeOk('UX-03: 扩展失效时遮罩点击不关闭，无 isExtensionAlive 时不抛错', () => {
+  const dead = searchUIHarness({alive: 'dead'})
+  dead.ui.show()
+  dead.backdrop().listeners.click[0]()
+  const missing = searchUIHarness({alive: 'missing'})
+  missing.ui.show()
+  missing.backdrop().listeners.click[0]()
+  return [dead.ui.isVisible === true && missing.ui.isVisible === false,
+    `dead=${dead.ui.isVisible} missing=${missing.ui.isVisible}`]
+})
+
+safeOk('UX-05: blur/visibilitychange 关闭两套 UI 且不切 tab', () => {
+  const h = contentHarness({tabs: [{id: 1}], loadSearchUI: true})
+  h.run('initOverlay()')
+  h.run('showSwitcher()')
+  h.run('toggleSearchUI()')
+  h.fireWindow('blur')
+  const afterBlur = h.run('isOverlayVisible') === false && h.run('searchUI.isVisible') === false &&
+    !h.sent.some((m) => m.action === 'SWITCH_TAB')
+  h.run('initOverlay()')
+  h.run('showSwitcher()')
+  h.sent.length = 0
+  h.setHidden(true)
+  h.fireDocument('visibilitychange')
+  const afterVis = h.run('isOverlayVisible') === false && !h.sent.some((m) => m.action === 'SWITCH_TAB')
+  return [afterBlur && afterVis, `blur=${afterBlur} vis=${afterVis}`]
+})
 
 // ---- 汇总 ----
 const failed = results.filter((r) => !r.pass)

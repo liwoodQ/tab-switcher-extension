@@ -218,6 +218,11 @@
         transform: translateY(0);
       }
 
+      .status.error {
+        color: #b91c1c;
+        background: #fef2f2;
+      }
+
       /* 键盘按键样式 (在 JS 中生成) */
       .kbd-key {
         display: inline-block;
@@ -255,7 +260,7 @@
             <span id="shortcut-display-tab">Command + E</span>
           </div>
         </div>
-        <div class="hint">
+        <div class="hint" id="i18n-shortcutTabHint">
           点击上方区域，然后按下你想要的组合键 (至少包含一个修饰键，如 Alt / Command / Ctrl + 任意键)
         </div>
       </div>
@@ -270,7 +275,7 @@
             <span id="shortcut-display-search">Command + D</span>
           </div>
         </div>
-        <div class="hint">
+        <div class="hint" id="i18n-shortcutSearchHint">
           点击上方区域，然后按下你想要的组合键 (Windows 默认 Alt + D；macOS 默认 Command + D)
         </div>
       </div>
@@ -316,6 +321,7 @@
       </div>
     </div>
 
+    <script src="shared.js"></script>
     <script src="options.js"></script>
   </body>
 </html>

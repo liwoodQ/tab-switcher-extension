@@ -41,6 +41,18 @@
   "recording": {
     "message": "Recording..."
   },
+  "needModifierKey": {
+    "message": "Include at least one modifier key (Alt / Command / Ctrl + any key)"
+  },
+  "shortcutTabHint": {
+    "message": "Click above, then press your combination (at least one modifier key)"
+  },
+  "shortcutSearchHint": {
+    "message": "Click above, then press your combination (Windows default Alt + D; macOS default Command + D)"
+  },
+  "engineUrlInvalid": {
+    "message": "Enter a valid http(s) URL containing %s"
+  },
   "searchEngineTitle": {
     "message": "Search Engine Settings"
   },

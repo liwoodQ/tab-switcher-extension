@@ -3,60 +3,14 @@
  * 处理快捷键的录制和保存
  */
 
-// 平台自适应默认快捷键：macOS 用 Command+E/D，Windows/Linux 用 Alt+E/D
-const IS_MAC = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '')
-const DEFAULT_TAB_SHORTCUT = IS_MAC
-  ? {modifiers: ['metaKey'], key: 'e', code: 'KeyE', display: 'Command + E'}
-  : {modifiers: ['altKey'], key: 'e', code: 'KeyE', display: 'Alt + E'}
-
-const DEFAULT_SEARCH_SHORTCUT = IS_MAC
-  ? {modifiers: ['metaKey'], key: 'd', code: 'KeyD', display: 'Command + D'}
-  : {modifiers: ['altKey'], key: 'd', code: 'KeyD', display: 'Alt + D'}
-
-// 视为"未自定义"的旧默认值；命中任一即迁移到当前平台默认：
-// - Option+` / Option+D（更早版本）
-// - Command+E / Command+D（旧默认，让 Windows 老用户从不可用的 Win 键自动迁移）
-const LEGACY_TAB_SHORTCUTS = [
-  {modifiers: ['altKey'], key: 'Backquote', code: 'Backquote'},
-  {modifiers: ['metaKey'], key: 'e', code: 'KeyE'},
-]
-const LEGACY_SEARCH_SHORTCUTS = [
-  {modifiers: ['altKey'], key: 'd', code: 'KeyD'},
-  {modifiers: ['metaKey'], key: 'd', code: 'KeyD'},
-]
-
-function isLegacyDefault(value, legacies) {
-  return legacies.some(
-    (legacy) =>
-      !!value &&
-      value.code === legacy.code &&
-      value.key === legacy.key &&
-      Array.isArray(value.modifiers) &&
-      value.modifiers.length === legacy.modifiers.length &&
-      value.modifiers.every((m, i) => m === legacy.modifiers[i]),
-  )
-}
-
-/** 存储里的快捷键必须是完整形状，否则忽略（防浏览器 sync 数据缺失字段导致崩溃） */
-function isValidShortcut(value) {
-  return (
-    !!value &&
-    typeof value === 'object' &&
-    Array.isArray(value.modifiers) &&
-    typeof value.key === 'string' &&
-    value.key.length > 0 &&
-    typeof value.code === 'string' &&
-    value.code.length > 0
-  )
-}
-
 // 状态
 let shortcuts = {
-  tab: {...DEFAULT_TAB_SHORTCUT},
-  search: {...DEFAULT_SEARCH_SHORTCUT},
+  tab: {...Shared.DEFAULT_TAB_SHORTCUT},
+  search: {...Shared.DEFAULT_SEARCH_SHORTCUT},
 }
 
 let recordingTarget = null // 'tab' or 'search'
+let statusTimer = null
 
 // DOM 元素
 const recorderTab = document.getElementById('recorder-tab')
@@ -73,9 +27,9 @@ const statusMsg = document.getElementById('status')
  */
 function formatShortcut(shortcut) {
   const parts = []
-  if (shortcut.modifiers.includes('metaKey')) parts.push(IS_MAC ? 'Command' : 'Win')
+  if (shortcut.modifiers.includes('metaKey')) parts.push(Shared.IS_MAC ? 'Command' : 'Win')
   if (shortcut.modifiers.includes('ctrlKey')) parts.push('Ctrl')
-  if (shortcut.modifiers.includes('altKey')) parts.push(IS_MAC ? 'Option' : 'Alt')
+  if (shortcut.modifiers.includes('altKey')) parts.push(Shared.IS_MAC ? 'Option' : 'Alt')
   if (shortcut.modifiers.includes('shiftKey')) parts.push('Shift')
 
   let keyDisplay = shortcut.key
@@ -94,10 +48,10 @@ const searchEngineUrlInput = document.getElementById('search-engine-url')
 function init() {
   applyI18n()
   chrome.storage.sync.get(['shortcut', 'searchShortcut', 'searchEngineUrl'], (result) => {
-    if (isValidShortcut(result.shortcut) && !isLegacyDefault(result.shortcut, LEGACY_TAB_SHORTCUTS)) {
+    if (Shared.isValidShortcut(result.shortcut) && !Shared.isLegacyDefault(result.shortcut, Shared.LEGACY_TAB_SHORTCUTS)) {
       shortcuts.tab = result.shortcut
     }
-    if (isValidShortcut(result.searchShortcut) && !isLegacyDefault(result.searchShortcut, LEGACY_SEARCH_SHORTCUTS)) {
+    if (Shared.isValidShortcut(result.searchShortcut) && !Shared.isLegacyDefault(result.searchShortcut, Shared.LEGACY_SEARCH_SHORTCUTS)) {
       shortcuts.search = result.searchShortcut
     }
     if (result.searchEngineUrl) {
@@ -167,7 +121,7 @@ document.addEventListener('keydown', (e) => {
   // 如果没有修饰键，或者只有 Shift (除非是功能键)，提示用户
   const display = recordingTarget === 'tab' ? displayTab : displaySearch
   if (modifiers.length === 0) {
-    display.textContent = '请包含至少一个修饰键 (Option/Alt, Ctrl, Command)'
+    display.textContent = chrome.i18n.getMessage('needModifierKey')
     return
   }
 
@@ -196,6 +150,8 @@ document.addEventListener('keydown', (e) => {
  */
 function applyI18n() {
   document.querySelectorAll('[id^="i18n-"]').forEach((el) => {
+    // i18n 消息是纯文本，%s 按键样式由 renderEngineHint 用 DOM 节点重建
+    if (el.id === 'i18n-searchEngineHint') return
     const key = el.id.replace('i18n-', '')
     const msg = chrome.i18n.getMessage(key)
     if (msg) el.textContent = msg
@@ -203,9 +159,51 @@ function applyI18n() {
 
   if (saveBtn) saveBtn.textContent = chrome.i18n.getMessage('save')
   if (searchEngineUrlInput) searchEngineUrlInput.placeholder = chrome.i18n.getMessage('searchEngineHint')
+  renderEngineHint()
 
   // 显式设置 document.title 以防 HTML 自动替换失效
   document.title = chrome.i18n.getMessage('settingsTitle')
+}
+
+/** 按 %s 拆分 i18n 文案，用 span.kbd-key 重建按键样式（不用 innerHTML） */
+function renderEngineHint() {
+  const el = document.getElementById('i18n-searchEngineHint')
+  if (!el) return
+  const msg = chrome.i18n.getMessage('searchEngineHint') || ''
+  el.textContent = ''
+  msg.split('%s').forEach((part, index) => {
+    if (index > 0) {
+      const key = document.createElement('span')
+      key.className = 'kbd-key'
+      key.textContent = '%s'
+      el.appendChild(key)
+    }
+    if (part) el.appendChild(document.createTextNode(part))
+  })
+}
+
+/** 空值=恢复默认；否则必须是含 %s 的 http(s) URL */
+function isValidEngineUrl(raw) {
+  if (typeof raw !== 'string') return false
+  const value = raw.trim()
+  if (!value) return true
+  if (!value.includes('%s') || !/^https?:\/\//i.test(value)) return false
+  try {
+    const parsed = new URL(value.replace('%s', 'probe'))
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+/** 统一保存反馈：error 态染色 + 2 秒后自动收起（复用同一计时器） */
+function showStatus(text, isError) {
+  statusMsg.classList.toggle('error', !!isError)
+  const label = statusMsg.querySelector('#i18n-saved')
+  if (label) label.textContent = text
+  statusMsg.classList.add('show')
+  clearTimeout(statusTimer)
+  statusTimer = setTimeout(() => statusMsg.classList.remove('show'), 2000)
 }
 
 /**
@@ -214,6 +212,12 @@ function applyI18n() {
 saveBtn.addEventListener('click', () => {
   const engineUrl = searchEngineUrlInput.value.trim()
 
+  if (!isValidEngineUrl(engineUrl)) {
+    showStatus(chrome.i18n.getMessage('engineUrlInvalid'), true)
+    searchEngineUrlInput.focus()
+    return
+  }
+
   chrome.storage.sync.set(
     {
       shortcut: shortcuts.tab,
@@ -221,14 +225,8 @@ saveBtn.addEventListener('click', () => {
       searchEngineUrl: engineUrl,
     },
     () => {
-      statusMsg.classList.add('show')
       // 动态获取保存成功消息，防止语言切换后文字不更新
-      const successText = statusMsg.querySelector('#i18n-saved')
-      if (successText) successText.textContent = chrome.i18n.getMessage('saved')
-
-      setTimeout(() => {
-        statusMsg.classList.remove('show')
-      }, 2000)
+      showStatus(chrome.i18n.getMessage('saved'), false)
     },
   )
 })

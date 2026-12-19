@@ -10,6 +10,9 @@ let selectedIndex = 0
 let overlayElement = null
 let shadowRoot = null
 
+// 键盘与 chrome.commands 两条入口共用同一去重窗口
+const SEARCH_TOGGLE_DEDUPE_MS = 120
+
 /** 扩展被重载/禁用/卸载后，旧页面里的 content script 上下文失效，调用 chrome.* 会抛 "Extension context invalidated" */
 function isExtensionAlive() {
   try {
@@ -131,15 +134,11 @@ function hideSwitcherOnly() {
   isOverlayVisible = false
 }
 
-// 默认地球图标 SVG (用于 Favicon 失败或缩略图失败时的回退)
-const DEFAULT_ICON =
-  'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iIzY2NiI+PHBhdGggZD0iTTEyIDJDNi40OCAyIDIgNi40OCAyIDEyczQuNDggMTAgMTAgMTAgMTAtNC40OCAxMC0xMFMxNy41MiAyIDEyIDJ6bS0xIDE3LjkzYy0zLjk1LS40OS03LTMuODUtNy03LjkzIDAtLjYyLjA4LTEuMjEuMjEtMS43OUw5IDE1djFjMCAxLjEuOSAyIDIgMnYxLjkzem02LjktMi41NGMtLjI2LS44MS0xLTEuMzktMS45LTEuMzloLTF2LTNjMC0uNTUtLjQ1LTEtMS0xSDh2LTJoMmMuNTUgMCAxLS40NSAxLTFWN2gyYzEuMSAwIDItLjkgMi0ydi0uNDFjMi45MyAxLjE5IDUgNC4wNiA1IDcuNDEgMCAyLjA4LS44IDMuOTctMi4xIDUuMzl6Ii8+PC9zdmc+'
-
 // favicon 只放行 http/https/data:image，避免 javascript: 等危险协议
 function safeIconUrl(url) {
-  if (typeof url !== 'string') return DEFAULT_ICON
+  if (typeof url !== 'string') return Shared.DEFAULT_ICON
   if (/^(https?:\/\/|data:image\/)/i.test(url)) return url
-  return DEFAULT_ICON
+  return Shared.DEFAULT_ICON
 }
 
 /**
@@ -173,7 +172,7 @@ function renderTabs() {
       icon.src = safeIconUrl(tab.favIconUrl)
       icon.className = 'tab-favicon-large'
       icon.onerror = () => {
-        icon.src = DEFAULT_ICON
+        icon.src = Shared.DEFAULT_ICON
       }
       imgContainer.appendChild(icon)
     }
@@ -187,7 +186,7 @@ function renderTabs() {
     favicon.className = 'tab-favicon-small'
     favicon.src = safeIconUrl(tab.favIconUrl)
     favicon.onerror = () => {
-      favicon.src = DEFAULT_ICON
+      favicon.src = Shared.DEFAULT_ICON
     }
 
     // 标题文本：URL 命中书签时优先显示书签名称，否则用页面标题
@@ -231,65 +230,18 @@ function moveSelection(direction) {
   updateSelection()
 }
 
-// 平台自适应默认快捷键：macOS 用 Command+E/D，Windows/Linux 用 Alt+E/D。
-// Windows 上 metaKey=Win 键，Win+E 被系统占用且网页收不到，故改用 Alt。
-const IS_MAC = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '')
-const DEFAULT_TAB_SHORTCUT = IS_MAC
-  ? {modifiers: ['metaKey'], key: 'e', code: 'KeyE'}
-  : {modifiers: ['altKey'], key: 'e', code: 'KeyE'}
-const DEFAULT_SEARCH_SHORTCUT = IS_MAC
-  ? {modifiers: ['metaKey'], key: 'd', code: 'KeyD'}
-  : {modifiers: ['altKey'], key: 'd', code: 'KeyD'}
-
-// 视为"未自定义"的旧默认值；命中任一即迁移到当前平台默认：
-// - Option+` / Option+D（更早版本）
-// - Command+E / Command+D（旧默认，让 Windows 老用户从不可用的 Win 键自动迁移）
-const LEGACY_TAB_SHORTCUTS = [
-  {modifiers: ['altKey'], key: 'Backquote', code: 'Backquote'},
-  {modifiers: ['metaKey'], key: 'e', code: 'KeyE'},
-]
-const LEGACY_SEARCH_SHORTCUTS = [
-  {modifiers: ['altKey'], key: 'd', code: 'KeyD'},
-  {modifiers: ['metaKey'], key: 'd', code: 'KeyD'},
-]
-
-function isLegacyDefault(value, legacies) {
-  return legacies.some(
-    (legacy) =>
-      !!value &&
-      value.code === legacy.code &&
-      value.key === legacy.key &&
-      Array.isArray(value.modifiers) &&
-      value.modifiers.length === legacy.modifiers.length &&
-      value.modifiers.every((m, i) => m === legacy.modifiers[i]),
-  )
-}
-
-/** 存储里的快捷键必须是完整形状，否则忽略（防浏览器 sync 数据缺失字段导致后续崩溃） */
-function isValidShortcut(value) {
-  return (
-    !!value &&
-    typeof value === 'object' &&
-    Array.isArray(value.modifiers) &&
-    typeof value.key === 'string' &&
-    value.key.length > 0 &&
-    typeof value.code === 'string' &&
-    value.code.length > 0
-  )
-}
-
 // 当前快捷键配置
 let shortcuts = {
-  tab: {...DEFAULT_TAB_SHORTCUT},
-  search: {...DEFAULT_SEARCH_SHORTCUT},
+  tab: {...Shared.DEFAULT_TAB_SHORTCUT},
+  search: {...Shared.DEFAULT_SEARCH_SHORTCUT},
 }
 
 // 初始化时读取配置
 chrome.storage.sync.get(['shortcut', 'searchShortcut'], (result) => {
-  if (isValidShortcut(result.shortcut) && !isLegacyDefault(result.shortcut, LEGACY_TAB_SHORTCUTS)) {
+  if (Shared.isValidShortcut(result.shortcut) && !Shared.isLegacyDefault(result.shortcut, Shared.LEGACY_TAB_SHORTCUTS)) {
     shortcuts.tab = result.shortcut
   }
-  if (isValidShortcut(result.searchShortcut) && !isLegacyDefault(result.searchShortcut, LEGACY_SEARCH_SHORTCUTS)) {
+  if (Shared.isValidShortcut(result.searchShortcut) && !Shared.isLegacyDefault(result.searchShortcut, Shared.LEGACY_SEARCH_SHORTCUTS)) {
     shortcuts.search = result.searchShortcut
   }
 })
@@ -300,12 +252,16 @@ chrome.storage.onChanged.addListener((changes, namespace) => {
     if (changes.shortcut) {
       const v = changes.shortcut.newValue
       shortcuts.tab =
-        isValidShortcut(v) && !isLegacyDefault(v, LEGACY_TAB_SHORTCUTS) ? v : {...DEFAULT_TAB_SHORTCUT}
+        Shared.isValidShortcut(v) && !Shared.isLegacyDefault(v, Shared.LEGACY_TAB_SHORTCUTS)
+          ? v
+          : {...Shared.DEFAULT_TAB_SHORTCUT}
     }
     if (changes.searchShortcut) {
       const v = changes.searchShortcut.newValue
       shortcuts.search =
-        isValidShortcut(v) && !isLegacyDefault(v, LEGACY_SEARCH_SHORTCUTS) ? v : {...DEFAULT_SEARCH_SHORTCUT}
+        Shared.isValidShortcut(v) && !Shared.isLegacyDefault(v, Shared.LEGACY_SEARCH_SHORTCUTS)
+          ? v
+          : {...Shared.DEFAULT_SEARCH_SHORTCUT}
     }
   }
 })
@@ -346,6 +302,7 @@ function handleKeydown(event) {
   // 1. 检查标签页切换快捷键
   if (isShortcutMatch(event, shortcuts.tab)) {
     event.preventDefault()
+    if (event.repeat) return
     if (!isOverlayVisible) {
       initOverlay() // 确保已初始化
       showSwitcher()
@@ -359,9 +316,9 @@ function handleKeydown(event) {
   // 2. 检查搜索面板快捷键
   if (isShortcutMatch(event, shortcuts.search)) {
     event.preventDefault()
-    // 同一次按键可能已由 chrome.commands 触发（TOGGLE_SEARCH），避免双重 toggle
-    if (Date.now() - lastSearchToggleAt < 120) return
-    toggleSearchUI()
+    if (event.repeat) return
+    // 同一次按键可能已由 chrome.commands 触发（TOGGLE_SEARCH），统一走去重入口
+    tryToggleSearch()
     return
   }
 
@@ -412,8 +369,16 @@ function hideSearchUI() {
   if (searchUI) searchUI.hide()
 }
 
+/** 键盘与命令两条入口共用的去重开关；命中窗口时返回 false 且不做任何 UI 变更 */
+function tryToggleSearch() {
+  const now = Date.now()
+  if (now - lastSearchToggleAt < SEARCH_TOGGLE_DEDUPE_MS) return false
+  lastSearchToggleAt = now
+  toggleSearchUI()
+  return true
+}
+
 function toggleSearchUI() {
-  lastSearchToggleAt = Date.now()
   // keydown 与 TOGGLE_SEARCH 两条入口都走这里，统一先收起切换器
   hideSwitcherOnly()
   initSearchUI()
@@ -433,8 +398,17 @@ function initSearchUI() {
 
 // chrome.commands 快捷键（在 chrome://extensions/shortcuts 手动绑定 Command+D）触发
 chrome.runtime.onMessage.addListener((request) => {
-  if (request.action === 'TOGGLE_SEARCH') {
-    if (Date.now() - lastSearchToggleAt < 120) return
-    toggleSearchUI()
-  }
+  if (request.action === 'TOGGLE_SEARCH') tryToggleSearch()
+})
+
+/** 窗口失焦/页面隐藏时只收起 UI，绝不触发切换（避免误切标签页） */
+function closeUiOnFocusLoss() {
+  if (!isExtensionAlive()) return
+  hideSwitcherOnly()
+  if (searchUI) searchUI.hide()
+}
+
+window.addEventListener('blur', closeUiOnFocusLoss)
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) closeUiOnFocusLoss()
 })

@@ -3,6 +3,9 @@
  * 负责渲染搜索框、处理输入和列表展示
  */
 
+// 搜索引擎缺省模板：旧数据缺 %s 时回退到这里，避免搜索入口彻底失效
+const DEFAULT_SEARCH_ENGINE_URL = 'https://www.google.com/search?q=%s'
+
 // 常用浏览器内置页面（chrome:// 地址；分支浏览器直开失败时由 aliasInternalUrl 按前缀重试）
 const INTERNAL_PAGES = [
   {url: 'chrome://extensions', zh: '扩展程序', en: 'Extensions', keywords: ['extensions', 'ext', '扩展', '扩展程序', '插件']},
@@ -71,6 +74,17 @@ class SearchUI {
     )
     this.root.appendChild(styleLink)
 
+    // 点击遮罩关闭面板（z-index 低于 #search-container，高于页面内容）
+    this.backdrop = document.createElement('div')
+    this.backdrop.id = 'search-backdrop'
+    this.backdrop.classList.add('hidden')
+    this.backdrop.addEventListener('click', () => {
+      // isExtensionAlive 定义在 content.js；单独加载本脚本时应跳过该守卫
+      if (typeof isExtensionAlive === 'function' && !isExtensionAlive()) return
+      this.hide()
+    })
+    this.root.appendChild(this.backdrop)
+
     // 构建 HTML 结构（静态模板，不含任何不可信数据）
     this.container.innerHTML = `
       <div class="search-header">
@@ -125,6 +139,7 @@ class SearchUI {
 
     this.isVisible = true
     this.container.classList.remove('hidden')
+    this.backdrop.classList.remove('hidden')
     this.input.value = ''
     this.input.focus()
 
@@ -137,6 +152,7 @@ class SearchUI {
 
     this.isVisible = false
     this.container.classList.add('hidden')
+    this.backdrop.classList.add('hidden')
     // 清理在途防抖，避免隐藏后仍触发查询
     if (this.searchTimer) {
       clearTimeout(this.searchTimer)
@@ -397,22 +413,22 @@ class SearchUI {
 
     if (item.type === 'tab') {
       chrome.runtime.sendMessage({action: 'SWITCH_TAB', tabId: item.id})
-    } else if (item.type === 'bookmark') {
-      // 书签：若对应标签页已打开则切换过去，否则新建
+    } else if (item.type === 'bookmark' || item.type === 'history') {
+      // 历史项与书签项行为一致：已在标签页打开则切换过去，否则新建
       const url = this.safeUrl(item.url)
       if (url) chrome.runtime.sendMessage({action: 'SWITCH_OR_OPEN_URL', url})
-    } else if (item.type === 'url' || item.type === 'history') {
+    } else if (item.type === 'url') {
+      // 用户手输地址保持直接新开窗口
       const url = this.safeUrl(item.url)
       if (url) window.open(url, '_blank', 'noopener,noreferrer')
     } else if (item.type === 'internal-url') {
       this.openInternalUrl(item.url)
     } else if (item.type === 'search-engine') {
       chrome.storage.sync.get(['searchEngineUrl'], (result) => {
-        const engineUrl = result.searchEngineUrl || 'https://www.google.com/search?q=%s'
-        if (!engineUrl.includes('%s')) {
-          console.error('搜索引擎 URL 缺少 %s 占位符')
-          return
-        }
+        const configured = result.searchEngineUrl
+        const engineUrl = typeof configured === 'string' && configured.includes('%s')
+          ? configured
+          : DEFAULT_SEARCH_ENGINE_URL
         const target = this.safeUrl(engineUrl.replace('%s', encodeURIComponent(item.url)))
         if (target) window.open(target, '_blank', 'noopener,noreferrer')
       })
@@ -422,10 +438,20 @@ class SearchUI {
   }
 
   isUrl(string) {
-    // 简单的 URL 检测
-    if (/^https?:\/\//.test(string)) return true
-    if (/^[\w.-]+\.[a-z]{2,}/.test(string)) return true
-    return false
+    if (typeof string !== 'string') return false
+    const value = string.trim()
+    // 内嵌空白不可能是合法地址，先挡掉再分别校验带协议与裸域名两种形态
+    if (!value || /\s/.test(value)) return false
+    if (/^https?:\/\//i.test(value)) {
+      try {
+        const parsed = new URL(value)
+        return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && !!parsed.hostname
+      } catch {
+        return false
+      }
+    }
+    // 裸域名：结尾必须落在 TLD（至少 2 位）或 TLD + 端口/路径/查询/锚点上
+    return /^(?:[\w-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#]\S*)?$/i.test(value)
   }
 
   /** 识别内置/自定义协议地址（chrome://、edge://、quark://、about: 等），排除可执行/本地协议 */
@@ -524,7 +550,7 @@ class SearchUI {
   }
 
   getDefaultIcon() {
-    return 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iIzY2NiI+PHBhdGggZD0iTTEyIDJDNi40OCAyIDIgNi40OCAyIDEyczQuNDggMTAgMTAgMTAgMTAtNC40OCAxMC0xMFMxNy41MiAyIDEyIDJ6bS0xIDE3LjkzYy0zLjk1LS40OS03LTMuODUtNy03LjkzIDAtLjYyLjA4LTEuMjEuMjEtMS43OUw5IDE1djFjMCAxLjEuOSAyIDIgMnYxLjkzem02LjktMi41NGMtLjI2LS44MS0xLTEuMzktMS45LTEuMzloLTF2LTNjMC0uNTUtLjQ1LTEtMS0xSDh2LTJoMmMuNTUgMCAxLS40NSAxLTFWN2gyYzEuMSAwIDItLjkgMi0ydi0uNDFjMi45MyAxLjE5IDUgNC4wNiA1IDcuNDEgMCAyLjA4LS44IDMuOTctMi4xIDUuMzl6Ii8+PC9zdmc+'
+    return Shared.DEFAULT_ICON
   }
 
   getBookmarkIcon() {

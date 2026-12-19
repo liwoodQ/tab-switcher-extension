@@ -19,6 +19,7 @@ Chrome / Edge 的 Manifest V3 扩展，键盘驱动的**标签页切换器 + 全
 |---|---|
 | `manifest.json` | MV3 配置；权限、content script 注入、web accessible 资源、options 页 |
 | `background.js` | Service Worker：标签页查询、截图缓存、综合搜索、切 tab；**所有 chrome.* 敏感 API 都在这里** |
+| `shared.js` | 全局 `Shared`：平台判断、默认/旧快捷键、默认图标、校验与比较工具；content script 与 options 页都必须先于其他脚本注入 |
 | `content.js` | 注入每个页面：快捷键监听、切换器浮层（closed Shadow DOM）、搜索面板入口 |
 | `search-ui.js` | `SearchUI` 类：搜索框渲染、结果列表、键盘导航、执行动作 |
 | `options.html` / `options.js` | 设置页：快捷键录制、搜索引擎 URL、i18n |
@@ -37,19 +38,19 @@ Chrome / Edge 的 Manifest V3 扩展，键盘驱动的**标签页切换器 + 全
   | `GET_ALL_TABS` | `{tabs}` | 搜索面板初始数据（tab 附带 `bookmarkTitle`） |
   | `SEARCH` | `{tabs, bookmarks, history}` 各最多 5 条 | 综合搜索，URL 去重；tab 匹配含锁定书签名，tab 附带 `bookmarkTitle` |
   | `SWITCH_TAB` | `{success}`（真实反映切换结果，依据 `chrome.tabs.update` 的 `lastError`） | 切 tab，跨窗口时聚焦窗口（走 `activateTab()`，无效 tabId 返回 `false`） |
-  | `SWITCH_OR_OPEN_URL` | `{switched, opened}` | 书签结果专用：按 `normalizeUrlForMatch()` 匹配已打开 tab，命中则切换，否则新建 |
+  | `SWITCH_OR_OPEN_URL` | `{switched, opened}` | 书签与历史记录结果共用：按 `normalizeUrlForMatch()` 匹配已打开 tab，命中则切换，否则新建；用户手输 url 项仍走 `window.open` |
   | `OPEN_URL` | `{success}` | `chrome.tabs.create` 打开内置/自定义协议地址（`chrome://`、`edge://`、`quark://`、`about:` 等） |
 
-  反向消息（background → content）：`TOGGLE_SEARCH`，由 `chrome.commands` 的 `open-search` 命令触发（background 用 `chrome.tabs.sendMessage` 发给当前 tab），content 收到后调用 `toggleSearchUI()`。
+  反向消息（background → content）：`TOGGLE_SEARCH`，由 `chrome.commands` 的 `open-search` 命令触发（background 用 `chrome.tabs.sendMessage` 发给当前 tab），content 收到后调用 `tryToggleSearch()`（去重守卫已上移到该入口）。
 
   新增 action 时两处都要改：`background.js` 的 `onMessage` 与调用方。异步响应必须 `return true`。
 - **存储键**（`chrome.storage.sync`）：`shortcut`（切换器）、`searchShortcut`（搜索面板）、`searchEngineUrl`（默认 `https://www.google.com/search?q=%s`）。content 页监听 `storage.onChanged` 实时更新。
-- **快捷键默认值（平台自适应）**：macOS 为 `Command + E` 切换、`Command + D` 搜索；Windows/Linux 为 `Alt + E` 切换、`Alt + D` 搜索。检测用 `navigator.platform`/`userAgent`（`IS_MAC`）。三处需保持一致：`content.js` 的 `DEFAULT_*`、`options.js` 的 `DEFAULT_*`、`README.md`。
+- **快捷键默认值（平台自适应）**：macOS 为 `Command + E` 切换、`Command + D` 搜索；Windows/Linux 为 `Alt + E` 切换、`Alt + D` 搜索。检测用 `navigator.platform`/`userAgent`（`IS_MAC`）。唯一定义处是 `shared.js` 的 `IS_MAC` / `DEFAULT_*` / `LEGACY_*`；`content.js`、`options.js`、`search-ui.js` 都引用 `Shared.*`，`README.md` 文案与之保持一致。
   - Windows 上 `metaKey` 是 Win 键：`Win+E` 被资源管理器占用、网页收不到，故改用 `altKey`。旧 Command 默认值（`LEGACY_*_SHORTCUTS`）视为未自定义，自动迁移到平台默认；用户自定义值不受影响。
   - `options.js` 的 `formatShortcut()` 也按平台显示修饰键名（macOS: Command/Option，其他: Win/Alt）。
   - 切换键走 content script `keydown`（capture 阶段）+ `preventDefault()`；`keyup` 释放对应修饰键时切换（`modifierKeys` 映射已含 Alt）。
   - **macOS 上 `Command + D` 是 Chrome 菜单级快捷键（Bookmark This Tab…），网页 `keydown` 拦不住**（`preventDefault` 无效）。因此搜索另走 `manifest.json` 的 `commands.open-search`（`chrome.commands`），用户在 `chrome://extensions/shortcuts` 手动把它绑成 `Command + D` 后由 Chrome 路由到扩展。Chrome 不允许安装时自动抢占该键，只能手动绑。
-  - `keydown` 与 command 对同一按键有 120ms 去重守卫（`lastSearchToggleAt`），防止双重 toggle。
+  - `keydown` 与 command 对同一按键有 120ms 去重守卫（`SEARCH_TOGGLE_DEDUPE_MS` + `lastSearchToggleAt`），两条入口统一走 `tryToggleSearch()`，防止双重 toggle；`event.repeat` 直接忽略。
   - 受限页（`chrome://`、Web Store）不注入 content script，快捷键不生效。
   - 旧默认值（Option+` / Option+D）存储会被 `isLegacyDefault()` 判定为未自定义并迁移到新默认，用户自定义值不受影响。
 - **切换器数据源**：`GET_TABS` → `background.js` 的 `getAllTabs()` 按 `tab.lastAccessed`（Chrome 121+）倒序取 **最近 5 个**（`MAX_SWITCHER_TABS = 5`）。`GET_ALL_TABS`（搜索面板初始列表）不过滤、保持全部标签页。切换器选中默认为当前 active 的下一项（MRU 第 2 项）。切换卡片标题优先取 `bookmarkTitle`（URL 命中书签时），否则取页面标题。

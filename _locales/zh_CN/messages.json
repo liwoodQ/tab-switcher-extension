@@ -41,6 +41,18 @@
   "recording": {
     "message": "录制中..."
   },
+  "needModifierKey": {
+    "message": "请至少包含一个修饰键 (Alt / Command / Ctrl + 任意键)"
+  },
+  "shortcutTabHint": {
+    "message": "点击上方区域，然后按下你想要的组合键 (至少包含一个修饰键，如 Alt / Command / Ctrl + 任意键)"
+  },
+  "shortcutSearchHint": {
+    "message": "点击上方区域，然后按下你想要的组合键 (Windows 默认 Alt + D；macOS 默认 Command + D)"
+  },
+  "engineUrlInvalid": {
+    "message": "请输入包含 %s 的合法 http(s) URL"
+  },
   "searchEngineTitle": {
     "message": "搜索引擎设置"
   },
