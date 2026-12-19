@@ -164,7 +164,7 @@ class SearchUI {
           response.tabs.map((tab) => ({
             type: 'tab',
             id: tab.id,
-            title: tab.title,
+            title: tab.bookmarkTitle || tab.title,
             url: tab.url,
             favIconUrl: tab.favIconUrl,
           })),
@@ -219,7 +219,7 @@ class SearchUI {
           ...response.tabs.map((tab) => ({
             type: 'tab',
             id: tab.id,
-            title: tab.title,
+            title: tab.bookmarkTitle || tab.title,
             url: tab.url,
             favIconUrl: tab.favIconUrl,
           })),

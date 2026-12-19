@@ -245,12 +245,21 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       chrome.bookmarks.search(query),
       // 搜索历史记录
       chrome.history.search({text: query, maxResults: 10}),
-    ]).then(([tabs, bookmarks, history]) => {
-      // 过滤标签页
-      const matchedTabs = tabs.filter(
-        (tab) =>
-          (tab.title && tab.title.toLowerCase().includes(query)) || (tab.url && tab.url.toLowerCase().includes(query)),
-      )
+      // 已锁定书签名的标签页（切换器里显示的就是这个名字）
+      getPinnedBookmarkTitles(),
+    ]).then(([tabs, bookmarks, history, pinned]) => {
+      // 过滤标签页：标题 / URL / 锁定书签名任一命中
+      // 附带 bookmarkTitle 供前端显示，与切换器保持一致
+      const matchedTabs = tabs
+        .filter((tab) => {
+          const bookmarkTitle = pinned[String(tab.id)] || ''
+          return (
+            (tab.title && tab.title.toLowerCase().includes(query)) ||
+            (tab.url && tab.url.toLowerCase().includes(query)) ||
+            (bookmarkTitle && bookmarkTitle.toLowerCase().includes(query))
+          )
+        })
+        .map((tab) => ({...tab, bookmarkTitle: pinned[String(tab.id)] || null}))
 
       // 过滤书签
       const matchedBookmarks = bookmarks.filter((bm) => bm.url) // 只要有 url 的书签
