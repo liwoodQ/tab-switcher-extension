@@ -69,9 +69,11 @@ const chrome = {
   i18n: {getMessage: (k) => k, getUILanguage: () => 'zh-CN'},
 }
 const stubEl = () => ({
-  style: {}, textContent: '', value: '', placeholder: '',
+  style: {}, textContent: '', value: '', placeholder: '', listeners: {},
   classList: {add() {}, remove() {}, toggle() {}, contains: () => false},
-  appendChild() {}, setAttribute() {}, addEventListener() {}, querySelector: () => stubEl(),
+  appendChild() {}, setAttribute() {},
+  addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn) },
+  querySelector: () => stubEl(),
   contains: () => false, blur() {}, focus() {},
 })
 const document = {
@@ -246,6 +248,253 @@ try {
   ok('locales: en/zh_CN 键一致', diff.length === 0, diff.join(','))
 } catch (e) {
   ok('locales: 可读取', false, e.message)
+}
+
+// ---- 10. 起步集行为断言（UX-01/02/04、FUNC-05/01）----
+const SRC_CONTENT = fs.readFileSync(path.join(ROOT, 'content.js'), 'utf8')
+const SRC_BACKGROUND = fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8')
+
+/** 可记录事件与子元素的最小 DOM stub（仅用于行为断言，不参与页面渲染） */
+const findEl = (root, sel) => {
+  const byId = sel.startsWith('#')
+  const key = sel.slice(1)
+  const match = (el) => (byId ? el.id === key : String(el.className).split(/\s+/).includes(key))
+  for (const child of root.children || []) {
+    if (match(child)) return child
+    const hit = findEl(child, sel)
+    if (hit) return hit
+  }
+  return null
+}
+const makeEl = (tag = 'div') => {
+  const classes = new Set()
+  const el = {
+    tagName: tag.toUpperCase(), id: '', className: '', innerHTML: '',
+    style: {}, textContent: '', value: '', placeholder: '',
+    listeners: {}, children: [],
+    classList: {
+      add: (...cs) => cs.forEach((c) => classes.add(c)),
+      remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+      // 真实 DOM 的 className 与 classList 是同一份状态，stub 也要同步反映初始 className
+      contains: (c) => classes.has(c) || String(el.className).split(/\s+/).includes(c),
+      toggle: (c, force) => {
+        const on = force === undefined ? !classes.has(c) : !!force
+        if (on) classes.add(c)
+        else classes.delete(c)
+        return on
+      },
+    },
+    appendChild(child) { this.children.push(child); return child },
+    setAttribute() {},
+    addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn) },
+    removeEventListener() {},
+    getElementById(id) { return findEl(this, `#${id}`) },
+    querySelector(sel) { return findEl(this, sel) || makeEl() },
+    attachShadow() { this.shadowRoot = makeEl('shadow'); return this.shadowRoot },
+    scrollIntoView() {}, focus() {}, blur() {}, contains() { return false },
+  }
+  return el
+}
+const keyEvent = (key, extra = {}) => Object.assign({
+  key, code: '', metaKey: false, ctrlKey: false, altKey: false, shiftKey: false,
+  preventDefault() { this.defaultPrevented = true },
+}, extra)
+
+/** 加载 content.js（可选一并加载 search-ui.js），提供可观测的 chrome / DOM 桩 */
+const contentHarness = ({tabs = [], lastError, loadSearchUI = false, switchOk = true} = {}) => {
+  const sent = []
+  const cch = {
+    id: 'fake', lastError: undefined,
+    onMessage: {addListener() {}}, onCommand: {addListener() {}},
+    getURL: (p) => `chrome-extension://fake/${p}`,
+    sendMessage(msg, cb) {
+      sent.push(msg)
+      if (typeof cb !== 'function') return
+      if (msg.action === 'GET_TABS') {
+        cch.lastError = lastError
+        cb({tabs})
+        cch.lastError = undefined
+      } else if (msg.action === 'GET_ALL_TABS') {
+        cb({tabs: []})
+      } else if (msg.action === 'SWITCH_TAB') {
+        cb({success: switchOk})
+      }
+    },
+  }
+  const chromeMock = {
+    runtime: cch,
+    storage: {
+      sync: {get: (_k, cb) => cb && cb({})},
+      onChanged: {addListener() {}},
+      session: {get: () => Promise.resolve({}), set: () => Promise.resolve()},
+    },
+    i18n: {getMessage: (k) => k},
+  }
+  const documentMock = {
+    body: makeEl('body'), listeners: {},
+    createElement: (tag) => makeEl(tag),
+    addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn) },
+  }
+  const c = vm.createContext({
+    chrome: chromeMock, document: documentMock, console, window: {focus() {}},
+    navigator: {platform: 'Win32', userAgent: 'Chrome/120'},
+    URL, Map, Set, Promise, Object, Array, JSON, String, Number, Date, Math, RegExp, Error,
+    setTimeout, clearTimeout,
+  })
+  if (loadSearchUI) {
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'search-ui.js'), 'utf8'), c, {filename: 'search-ui.js(test)'})
+  }
+  vm.runInContext(SRC_CONTENT, c, {filename: 'content.js(test)'})
+  return {
+    sent,
+    run: (expr) => vm.runInContext(expr, c),
+    container: () => vm.runInContext('overlayElement.shadowRoot.getElementById("switcher-container")', c),
+  }
+}
+
+// UX-01：卡片 click 绑定 + 点击切换
+try {
+  const h = contentHarness({tabs: [{id: 11, title: 'A'}, {id: 22, title: 'B'}]})
+  h.run('initOverlay()')
+  h.run('showSwitcher()')
+  const cards = h.run('overlayElement.shadowRoot.getElementById("switcher-list").children')
+  const bound = cards.length === 2 && cards.every((el) => (el.listeners.click || []).length > 0)
+  ok('UX-01: 每张切换卡片绑定 click handler', bound, `cards=${cards.length}`)
+  let clicked = false
+  if (bound) {
+    cards[1].listeners.click[0]()
+    clicked = h.sent.some((m) => m.action === 'SWITCH_TAB' && m.tabId === 22) &&
+      h.run('isOverlayVisible') === false && h.container().classList.contains('hidden')
+  }
+  ok('UX-01: 点击卡片切到对应 tab 并关闭浮层', clicked)
+} catch (e) {
+  ok('UX-01: 卡片点击切换', false, e.message)
+}
+
+// UX-02：浮层可见时 Enter 确认；无选中项 no-op
+try {
+  const h = contentHarness({tabs: [{id: 11, active: true}, {id: 22}]})
+  h.run('initOverlay()')
+  h.run('showSwitcher()')
+  const ev = keyEvent('Enter')
+  h.run('handleKeydown')(ev)
+  ok('UX-02: Enter 切到选中项并阻止默认行为',
+    h.sent.some((m) => m.action === 'SWITCH_TAB' && m.tabId === 22) &&
+    ev.defaultPrevented === true && h.run('isOverlayVisible') === false)
+  h.run('tabsList = []')
+  h.run('isOverlayVisible = true')
+  h.sent.length = 0
+  h.run('handleKeydown')(keyEvent('Enter'))
+  ok('UX-02: 无选中项按 Enter 不发 SWITCH_TAB',
+    !h.sent.some((m) => m.action === 'SWITCH_TAB'))
+} catch (e) {
+  ok('UX-02: Enter 确认', false, e.message)
+}
+
+// UX-04：两套 UI 互斥 + 搜索去重守卫
+try {
+  const h = contentHarness({tabs: [{id: 11}, {id: 22}], loadSearchUI: true})
+  h.run('initOverlay()')
+  h.run('showSwitcher()')
+  const searchEv = () => keyEvent('d', {code: 'KeyD', altKey: true})
+  h.run('handleKeydown')(searchEv())
+  ok('UX-04: 搜索键唤起时先隐藏切换器',
+    h.run('!!searchUI && searchUI.isVisible === true') &&
+    h.run('isOverlayVisible') === false && h.container().classList.contains('hidden'))
+  h.run('handleKeydown')(searchEv())
+  ok('UX-04: 搜索 120ms 去重守卫仍生效', h.run('searchUI.isVisible') === true)
+  h.sent.length = 0
+  h.run('handleKeydown')(keyEvent('e', {code: 'KeyE', altKey: true}))
+  ok('UX-04: 切换键唤起时先隐藏搜索面板',
+    h.run('!!searchUI && searchUI.isVisible === false') &&
+    h.run('isOverlayVisible') === true &&
+    h.sent.some((m) => m.action === 'GET_TABS'))
+} catch (e) {
+  ok('UX-04: 两套 UI 互斥', false, e.message)
+}
+
+// FUNC-05：content 侧 GET_TABS 错误路径
+try {
+  const failedTabs = contentHarness({tabs: [{id: 1}], lastError: {message: 'boom'}})
+  failedTabs.run('initOverlay()')
+  failedTabs.run('showSwitcher()')
+  ok('FUNC-05: GET_TABS lastError 时不弹浮层',
+    failedTabs.run('isOverlayVisible') === false &&
+    failedTabs.container().classList.contains('hidden'))
+  const emptyTabs = contentHarness({tabs: []})
+  emptyTabs.run('initOverlay()')
+  emptyTabs.run('showSwitcher()')
+  ok('FUNC-05: GET_TABS 空数组不弹浮层',
+    emptyTabs.run('isOverlayVisible') === false &&
+    emptyTabs.container().classList.contains('hidden'))
+} catch (e) {
+  ok('FUNC-05: content GET_TABS 错误路径', false, e.message)
+}
+
+// FUNC-05：background 侧 SWITCH_TAB 真实结果 + activateTab 兼容性
+try {
+  const bg = (() => {
+    let onMessage = null
+    const cch = {
+      lastError: undefined,
+      onMessage: {addListener(fn) { onMessage = fn }},
+      onCommand: {addListener() {}}, sendMessage() {}, getURL: (p) => p,
+    }
+    const cm = {
+      runtime: cch,
+      commands: {onCommand: {addListener() {}}},
+      storage: {
+        sync: {get() {}},
+        session: {get: () => Promise.resolve({}), set: () => Promise.resolve()},
+        onChanged: {addListener() {}},
+      },
+      tabs: {
+        onUpdated: {addListener() {}}, onActivated: {addListener() {}}, onRemoved: {addListener() {}},
+        query: (_q, cb) => cb([{id: 7, url: 'https://a.com', windowId: 1, active: true}]),
+        update(tabId, _opts, cb) {
+          if (tabId === 999) {
+            cch.lastError = {message: 'No tab with id: 999'}
+            if (cb) cb(undefined)
+            cch.lastError = undefined
+          } else if (cb) cb({id: tabId})
+        },
+        get: (tabId, cb) => cb({id: tabId, windowId: 1}),
+      },
+      windows: {WINDOW_ID_CURRENT: 1, update() {}},
+      bookmarks: {getTree: (cb) => cb([]), search: () => Promise.resolve([])},
+      history: {search: () => Promise.resolve([])},
+      i18n: {getMessage: (k) => k},
+    }
+    const c = vm.createContext({
+      chrome: cm, console, navigator: {platform: 'Win32'},
+      URL, Map, Set, Promise, Object, Array, JSON, String, Number, Date, Math, RegExp, Error, setTimeout,
+    })
+    vm.runInContext(SRC_BACKGROUND, c, {filename: 'background.js(test)'})
+    return {onMessage}
+  })()
+  let resp
+  const ask = (request) => { bg.onMessage(request, {}, (r) => { resp = r }) }
+  ask({action: 'SWITCH_TAB', tabId: 999})
+  ok('FUNC-05: SWITCH_TAB 无效 tabId → success:false', resp && resp.success === false, JSON.stringify(resp))
+  ask({action: 'SWITCH_TAB', tabId: 7})
+  ok('FUNC-05: SWITCH_TAB 有效 tabId → success:true', resp && resp.success === true, JSON.stringify(resp))
+  ask({action: 'SWITCH_TAB'})
+  ok('FUNC-05: SWITCH_TAB 缺 tabId → success:false', resp && resp.success === false, JSON.stringify(resp))
+  ask({action: 'SWITCH_OR_OPEN_URL', url: 'https://a.com'})
+  ok('FUNC-05: activateTab 新签名兼容 SWITCH_OR_OPEN_URL', resp && resp.switched === true, JSON.stringify(resp))
+} catch (e) {
+  ok('FUNC-05: background SWITCH_TAB 结果', false, e.message)
+}
+
+// FUNC-01：版本一致性
+try {
+  const changelog = fs.readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8')
+  const top = (changelog.match(/^## 当前版本：v([\d.]+)/m) || [])[1]
+  ok('FUNC-01: manifest 版本与 CHANGELOG 顶部一致',
+    !!manifest && manifest.version === top,
+    `manifest=${manifest ? manifest.version : '-'} changelog=${top || '-'}`)
+} catch (e) {
+  ok('FUNC-01: 版本一致性', false, e.message)
 }
 
 // ---- 汇总 ----

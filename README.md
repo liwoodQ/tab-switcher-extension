@@ -26,8 +26,9 @@ A powerful, keyboard-centric Chrome extension that combines efficient tab switch
 
 ## Usage
 
-- **Switch Tabs**: `Alt + E` (Windows/Linux) / `Command + E` (macOS) -> Use Arrow keys to select -> Release keys or Press Enter.
+- **Switch Tabs**: `Alt + E` (Windows/Linux) / `Command + E` (macOS) -> Use Arrow keys to select -> Release keys, press Enter, or click a card.
 - **Search**: `Alt + D` (Windows/Linux) / `Command + D` (macOS) -> Type query -> Select result -> Enter.
+- The switcher and search panel are mutually exclusive: opening one closes the other.
 
 Defaults are platform-adaptive: `Alt + E` / `Alt + D` on Windows and Linux, `Command + E` / `Command + D` on macOS. If you previously saved the old Command defaults on Windows, they are migrated automatically. Both shortcuts can be customized in the options page.
 

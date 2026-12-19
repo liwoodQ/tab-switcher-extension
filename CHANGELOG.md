@@ -2,7 +2,20 @@
 
 > 仅保留最近 5 个版本；更早见 `docs/CHANGELOG-archive.md`，完整提交记录见 `git log`。最近更新：2026-12-19。
 
-## 当前版本：v1.1.19（快捷键平台自适应：Windows 用 Alt+E/Alt+D，2026-12-19）
+## 当前版本：v1.1.20（起步集体检：卡片点击 / Enter 确认、UI 互斥、切换结果如实返回，2026-12-19）
+
+- 原因：README 已承诺 Press Enter 但切换器未实现；卡片有 `cursor:pointer` 却没绑 click；切换器与搜索面板同为最高层级会叠加；`SWITCH_TAB` 在无效 tabId 上仍报成功；manifest 版本长期停留在 `1.1`。
+- 方案：
+  - UX-01 `content.js` `renderTabs()`：每张 `.tab-item` 绑定 click，复用 `selectedIndex` / `tabsList` 调 `hideSwitcherAndSwitch()`；无选中项时安全 no-op。
+  - UX-02 `content.js` `handleKeydown()`：浮层可见时 Enter → `preventDefault()` + `hideSwitcherAndSwitch()`；与搜索面板各自的 Enter 互不干扰（两者已互斥）。
+  - UX-04 `content.js`：新增 `hideSearchUI()`；`showSwitcher()` 先收起搜索面板，`toggleSearchUI()`（keydown 与 `TOGGLE_SEARCH` 共用入口）先收起切换器；120ms 去重守卫保持不变。
+  - FUNC-05 `content.js`：GET_TABS 回调查 `chrome.runtime.lastError`，空数组不弹浮层；SWITCH_TAB 消费返回，失败仅 `console.warn`。`background.js`：`activateTab(tabId, cb)` 改用 `tabs.update` 回调 + `lastError` 回传真实结果（cb 可选，保持 `SWITCH_OR_OPEN_URL` 兼容），`SWITCH_TAB` 据此返回 `{success}`。
+  - FUNC-01：`manifest.json` 版本对齐本条；`AGENTS.md` 断言数量改为动态描述、消息协议表更新；`check.mjs` 的 DOM stub 记录事件 handler，新增 14 条起步集行为断言。
+- 验证：`node check.mjs` 42/42 通过（新增 UX-01/02/04、FUNC-05/01 共 14 条断言；先补断言后改码，改动前 10 条失败、4 条预先通过）。
+- 待用户手动验证：点击卡片切换、浮层显示时按 Enter 切换、切换器/搜索面板互相唤起时不叠加、无效 tab 切换不再误报成功。
+- 版本归档：`v1.1.15` 按"仅保留最近 5 个版本"约定移入 `docs/CHANGELOG-archive.md`。
+
+## 历史版本：v1.1.19（快捷键平台自适应：Windows 用 Alt+E/Alt+D，2026-12-19）
 
 - 原因：默认快捷键硬编码为 `metaKey`（Command）；Windows 上 metaKey 是 Win 键，`Win+E` 被资源管理器占用且网页收不到，切换器完全不可用。
 - 方案：
@@ -39,13 +52,4 @@
   - background 侧再守一层协议校验（仅 http/https）。
 - 验证：4 个 JS `node --check` 通过；URL 规范化冒烟 6/6（hash/尾斜杠/大小写归一，query 不同不误切）。
 
-## 历史版本：v1.1.15（书签/历史结果左侧显示站点 favicon，2026-12-19）
-
-- 现象：书签/历史结果左侧与右侧都是来源图标（书签/历史），重复。
-- 方案：左侧改用 Chrome 内置 favicon 服务 `chrome-extension://<id>/_favicon/?pageUrl=...&size=32`（读浏览器本地缓存，**不发第三方请求**）；右侧 `source-badge` 保留来源标记，职责分离。
-  - `manifest.json`：`web_accessible_resources` 加 `_favicon/*`。
-  - `search-ui.js`：新增 `getFaviconUrl()`（仅 http/https 返回 URL，`file:`/`about:` 返回 null 回退地球）；书签/历史结果 `favIconUrl` 改用它；`renderList` 图标逻辑移除 bookmark/history 来源图标覆盖；`safeImageSrc()` 放行 `chrome-extension://`。
-- 限制：`file://` 书签无 favicon（内置服务不支持），回退地球图标；`https://` 正常。
-- 验证：4 个 JS `node --check` 通过；manifest JSON 合法；favicon URL 生成与白名单冒烟通过。
-
-查看更早版本（v1.1.14 及以前）见 `docs/CHANGELOG-archive.md`，完整提交记录见 `git log`。
+查看更早版本（v1.1.15 及以前）见 `docs/CHANGELOG-archive.md`，完整提交记录见 `git log`。

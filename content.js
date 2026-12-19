@@ -78,22 +78,25 @@ function initOverlay() {
  */
 function showSwitcher() {
   if (isOverlayVisible) return
+  // 两套 UI 层级相同，唤起切换器前先收起搜索面板，避免叠加
+  hideSearchUI()
 
   // 请求标签页数据
   chrome.runtime.sendMessage({action: 'GET_TABS'}, (response) => {
-    if (response && response.tabs) {
-      tabsList = response.tabs
-      // 找到当前激活的标签页索引
-      const activeTab = tabsList.find((t) => t.active)
-      // 默认选中下一个，如果当前是最后一个则选中第一个
-      selectedIndex = activeTab ? (tabsList.indexOf(activeTab) + 1) % tabsList.length : 0
+    if (chrome.runtime.lastError) return
+    if (!response || !Array.isArray(response.tabs) || response.tabs.length === 0) return
 
-      renderTabs()
+    tabsList = response.tabs
+    // 找到当前激活的标签页索引
+    const activeTab = tabsList.find((t) => t.active)
+    // 默认选中下一个，如果当前是最后一个则选中第一个
+    selectedIndex = activeTab ? (tabsList.indexOf(activeTab) + 1) % tabsList.length : 0
 
-      const container = shadowRoot.getElementById('switcher-container')
-      container.classList.remove('hidden')
-      isOverlayVisible = true
-    }
+    renderTabs()
+
+    const container = shadowRoot.getElementById('switcher-container')
+    container.classList.remove('hidden')
+    isOverlayVisible = true
   })
 }
 
@@ -109,7 +112,12 @@ function hideSwitcherAndSwitch() {
 
   const targetTab = tabsList[selectedIndex]
   if (targetTab) {
-    chrome.runtime.sendMessage({action: 'SWITCH_TAB', tabId: targetTab.id})
+    chrome.runtime.sendMessage({action: 'SWITCH_TAB', tabId: targetTab.id}, (response) => {
+      // 消费响应，避免无效 tabId 被误判为成功；失败只告警不打扰用户
+      if (chrome.runtime.lastError || (response && response.success === false)) {
+        console.warn('切换标签页失败:', targetTab.id)
+      }
+    })
   }
 }
 
@@ -141,9 +149,15 @@ function renderTabs() {
   const listArea = shadowRoot.getElementById('switcher-list')
   listArea.innerHTML = ''
 
-  tabsList.forEach((tab) => {
+  tabsList.forEach((tab, index) => {
     const item = document.createElement('div')
     item.className = 'tab-item'
+    // 鼠标点击复用键盘导航的 selectedIndex / tabsList 索引，不引入新消息 action
+    item.addEventListener('click', () => {
+      if (!isOverlayVisible || index < 0 || index >= tabsList.length) return
+      selectedIndex = index
+      hideSwitcherAndSwitch()
+    })
 
     // --- 上半部分：缩略图 ---
     const imgContainer = document.createElement('div')
@@ -358,6 +372,9 @@ function handleKeydown(event) {
     } else if (event.key === 'ArrowLeft') {
       event.preventDefault()
       moveSelection(-1)
+    } else if (event.key === 'Enter') {
+      event.preventDefault()
+      hideSwitcherAndSwitch()
     } else if (event.key === 'Escape') {
       event.preventDefault()
       hideSwitcherOnly()
@@ -390,8 +407,15 @@ document.addEventListener('keyup', (event) => {
 let searchUI = null
 let lastSearchToggleAt = 0
 
+/** 仅隐藏搜索面板（切换器唤起时调用；实例未创建时 no-op） */
+function hideSearchUI() {
+  if (searchUI) searchUI.hide()
+}
+
 function toggleSearchUI() {
   lastSearchToggleAt = Date.now()
+  // keydown 与 TOGGLE_SEARCH 两条入口都走这里，统一先收起切换器
+  hideSwitcherOnly()
   initSearchUI()
 }
 

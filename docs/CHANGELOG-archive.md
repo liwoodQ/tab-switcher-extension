@@ -1,6 +1,15 @@
 # 变更记录归档 — Tab Switcher & Search
 
-> v1.1.14 及更早版本。当前版本见仓库根 `CHANGELOG.md`。
+> v1.1.15 及更早版本。当前版本见仓库根 `CHANGELOG.md`。
+
+## 历史版本：v1.1.15（书签/历史结果左侧显示站点 favicon，2026-12-19）
+
+- 现象：书签/历史结果左侧与右侧都是来源图标（书签/历史），重复。
+- 方案：左侧改用 Chrome 内置 favicon 服务 `chrome-extension://<id>/_favicon/?pageUrl=...&size=32`（读浏览器本地缓存，**不发第三方请求**）；右侧 `source-badge` 保留来源标记，职责分离。
+  - `manifest.json`：`web_accessible_resources` 加 `_favicon/*`。
+  - `search-ui.js`：新增 `getFaviconUrl()`（仅 http/https 返回 URL，`file:`/`about:` 返回 null 回退地球）；书签/历史结果 `favIconUrl` 改用它；`renderList` 图标逻辑移除 bookmark/history 来源图标覆盖；`safeImageSrc()` 放行 `chrome-extension://`。
+- 限制：`file://` 书签无 favicon（内置服务不支持），回退地球图标；`https://` 正常。
+- 验证：4 个 JS `node --check` 通过；manifest JSON 合法；favicon URL 生成与白名单冒烟通过。
 
 ## 历史版本：v1.1.14（搜索面板尺寸调整，2026-12-18）
 

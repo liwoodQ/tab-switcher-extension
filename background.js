@@ -212,13 +212,25 @@ function normalizeUrlForMatch(url) {
   }
 }
 
-/** 激活指定标签页：若在其他窗口则同时聚焦该窗口 */
-function activateTab(tabId) {
-  chrome.tabs.update(tabId, {active: true})
-  chrome.tabs.get(tabId, (tab) => {
-    if (tab && tab.windowId !== chrome.windows.WINDOW_ID_CURRENT) {
-      chrome.windows.update(tab.windowId, {focused: true})
+/** 激活指定标签页：若在其他窗口则同时聚焦该窗口。cb(err) 可选，回传 tabs.update 的真实结果 */
+function activateTab(tabId, cb) {
+  let settled = false
+  const done = (err) => {
+    if (settled) return
+    settled = true
+    if (typeof cb === 'function') cb(err || null)
+  }
+  chrome.tabs.update(tabId, {active: true}, (tab) => {
+    if (chrome.runtime.lastError || !tab) {
+      done(new Error(`activateTab failed: ${tabId}`))
+      return
     }
+    chrome.tabs.get(tabId, (found) => {
+      if (found && found.windowId !== chrome.windows.WINDOW_ID_CURRENT) {
+        chrome.windows.update(found.windowId, {focused: true})
+      }
+      done(null)
+    })
   })
 }
 
@@ -326,10 +338,13 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   }
 
   if (request.action === 'SWITCH_TAB') {
-    if (request.tabId) {
-      activateTab(request.tabId)
+    const tabId = request.tabId
+    if (!Number.isInteger(tabId) || tabId <= 0) {
+      sendResponse({success: false})
+      return true
     }
-    sendResponse({success: true})
+    activateTab(tabId, (err) => sendResponse({success: !err}))
+    return true
   }
 })
 

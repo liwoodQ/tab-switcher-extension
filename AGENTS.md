@@ -11,7 +11,7 @@ Chrome / Edge 的 Manifest V3 扩展，键盘驱动的**标签页切换器 + 全
 1. `chrome://extensions` → 打开「开发者模式」→「加载已解压的扩展程序」→ 选本目录。
 2. 改 JS/CSS 后，回到扩展页点该扩展的**重新加载**按钮，再刷新测试页面（content script 不会热更新）。
 3. 后台日志：扩展页点「Service Worker」打开 DevTools；前端日志在普通页面控制台。
-4. 改完跑 `node check.mjs`（22 项断言，pre-commit 自动执行）；UI 交互仍需按 §6 手动验证。
+4. 改完跑 `node check.mjs`（断言数量以脚本实际输出为准，pre-commit 自动执行）；UI 交互仍需按 §6 手动验证。
 
 ## 3. 文件职责
 
@@ -36,7 +36,7 @@ Chrome / Edge 的 Manifest V3 扩展，键盘驱动的**标签页切换器 + 全
   | `GET_TABS` | `{tabs}`（含 screenshot 缩略图、favicon、active、`bookmarkTitle`） | 打开切换器 |
   | `GET_ALL_TABS` | `{tabs}` | 搜索面板初始数据（tab 附带 `bookmarkTitle`） |
   | `SEARCH` | `{tabs, bookmarks, history}` 各最多 5 条 | 综合搜索，URL 去重；tab 匹配含锁定书签名，tab 附带 `bookmarkTitle` |
-  | `SWITCH_TAB` | `{success}` | 切 tab，跨窗口时聚焦窗口（走 `activateTab()`） |
+  | `SWITCH_TAB` | `{success}`（真实反映切换结果，依据 `chrome.tabs.update` 的 `lastError`） | 切 tab，跨窗口时聚焦窗口（走 `activateTab()`，无效 tabId 返回 `false`） |
   | `SWITCH_OR_OPEN_URL` | `{switched, opened}` | 书签结果专用：按 `normalizeUrlForMatch()` 匹配已打开 tab，命中则切换，否则新建 |
   | `OPEN_URL` | `{success}` | `chrome.tabs.create` 打开内置/自定义协议地址（`chrome://`、`edge://`、`quark://`、`about:` 等） |
 
@@ -66,9 +66,10 @@ Review 阶段的规则见 `CODING_STANDARDS.md`（渲染安全、异步数据流
 
 ## 6. 改动后检查清单（UI 交互，自动断言之外）
 
-1. 切换器：快捷键唤出 → 方向键选 → 松开修饰键切 tab，`Escape` 取消。
+1. 切换器：快捷键唤出 → 方向键选 → 松开修饰键 / 按 `Enter` / 点击卡片切 tab，`Escape` 取消。
 2. 搜索：空查询列出 tab；输入后按标签/书签/ history/联网分组出现；方向键 + Enter 执行。
-3. 设置页：录制快捷键 → 保存 → 重开页面确认生效；搜索引擎 `%s` 占位符可用。
+3. 两套 UI 互斥：切换器显示时按搜索键应只剩搜索面板，反向同理；`Alt+D` 连按仍只切换一次（120ms 去重）。
+4. 设置页：录制快捷键 → 保存 → 重开页面确认生效；搜索引擎 `%s` 占位符可用。
 
 ## 7. 已知限制（非缺陷）
 
