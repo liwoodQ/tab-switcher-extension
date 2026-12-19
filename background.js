@@ -84,6 +84,18 @@ function getBookmarkTitleMap() {
 }
 
 /**
+ * 给标签页附加显示用书签名：优先锁定值（URL 变化也保持），否则按当前 URL 查书签映射。
+ * 供搜索面板的 SEARCH 与 GET_ALL_TABS 共用，与切换器心智一致。
+ */
+async function decorateTabsWithBookmarkTitles(tabs) {
+  const [bookmarkTitles, pinned] = await Promise.all([getBookmarkTitleMap(), getPinnedBookmarkTitles()])
+  return tabs.map((tab) => ({
+    ...tab,
+    bookmarkTitle: pinned[String(tab.id)] || bookmarkTitles.get(tab.url) || null,
+  }))
+}
+
+/**
  * 获取当前窗口最近访问的标签页（MRU，最多 5 个，附带截图与书签名称）
  * @returns {Promise<Array>} 标签页对象数组，按最近访问倒序
  */
@@ -226,10 +238,12 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     return true // 保持消息通道开启以进行异步响应
   }
 
-  // 获取所有标签页 (用于搜索初始化)
+  // 获取所有标签页 (用于搜索初始化)：附带书签名，与切换器/搜索结果一致
   if (request.action === 'GET_ALL_TABS') {
     chrome.tabs.query({}, (tabs) => {
-      sendResponse({tabs})
+      decorateTabsWithBookmarkTitles(tabs).then((decorated) => {
+        sendResponse({tabs: decorated})
+      })
     })
     return true
   }
@@ -239,27 +253,20 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     const query = request.query.toLowerCase()
 
     Promise.all([
-      // 搜索标签页
-      chrome.tabs.query({}),
+      // 搜索标签页（附带书签名：优先锁定值，否则当前 URL 命中书签）
+      chrome.tabs.query({}).then(decorateTabsWithBookmarkTitles),
       // 搜索书签
       chrome.bookmarks.search(query),
       // 搜索历史记录
       chrome.history.search({text: query, maxResults: 10}),
-      // 已锁定书签名的标签页（切换器里显示的就是这个名字）
-      getPinnedBookmarkTitles(),
-    ]).then(([tabs, bookmarks, history, pinned]) => {
-      // 过滤标签页：标题 / URL / 锁定书签名任一命中
-      // 附带 bookmarkTitle 供前端显示，与切换器保持一致
-      const matchedTabs = tabs
-        .filter((tab) => {
-          const bookmarkTitle = pinned[String(tab.id)] || ''
-          return (
-            (tab.title && tab.title.toLowerCase().includes(query)) ||
-            (tab.url && tab.url.toLowerCase().includes(query)) ||
-            (bookmarkTitle && bookmarkTitle.toLowerCase().includes(query))
-          )
-        })
-        .map((tab) => ({...tab, bookmarkTitle: pinned[String(tab.id)] || null}))
+    ]).then(([tabs, bookmarks, history]) => {
+      // 过滤标签页：标题 / URL / 书签名任一命中
+      const matchedTabs = tabs.filter(
+        (tab) =>
+          (tab.title && tab.title.toLowerCase().includes(query)) ||
+          (tab.url && tab.url.toLowerCase().includes(query)) ||
+          (tab.bookmarkTitle && tab.bookmarkTitle.toLowerCase().includes(query)),
+      )
 
       // 过滤书签
       const matchedBookmarks = bookmarks.filter((bm) => bm.url) // 只要有 url 的书签

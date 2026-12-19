@@ -36,7 +36,7 @@ Chrome / Edge 的 Manifest V3 扩展，键盘驱动的**标签页切换器 + 全
   | action | 返回 | 用途 |
   |---|---|---|
   | `GET_TABS` | `{tabs}`（含 screenshot 缩略图、favicon、active、`bookmarkTitle`） | 打开切换器 |
-  | `GET_ALL_TABS` | `{tabs}` | 搜索面板初始数据 |
+  | `GET_ALL_TABS` | `{tabs}` | 搜索面板初始数据（tab 附带 `bookmarkTitle`） |
   | `SEARCH` | `{tabs, bookmarks, history}` 各最多 5 条 | 综合搜索，URL 去重；tab 匹配含锁定书签名，tab 附带 `bookmarkTitle` |
   | `SWITCH_TAB` | `{success}` | 切 tab，跨窗口时聚焦窗口（走 `activateTab()`） |
   | `SWITCH_OR_OPEN_URL` | `{switched, opened}` | 书签结果专用：按 `normalizeUrlForMatch()` 匹配已打开 tab，命中则切换，否则新建 |
