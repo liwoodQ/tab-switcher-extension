@@ -18,7 +18,7 @@
   ],
   "web_accessible_resources": [
     {
-      "resources": ["style.css", "search.css"],
+      "resources": ["style.css", "search.css", "_favicon/*"],
       "matches": ["<all_urls>"]
     }
   ],

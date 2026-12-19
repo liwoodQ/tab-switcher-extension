@@ -234,7 +234,7 @@ class SearchUI {
             id: bm.id,
             title: bm.title,
             url: bm.url,
-            favIconUrl: 'bookmark',
+            favIconUrl: this.getFaviconUrl(bm.url),
           })),
         )
       }
@@ -247,7 +247,7 @@ class SearchUI {
             id: h.id,
             title: h.title || h.url, // 历史记录可能没有标题
             url: h.url,
-            favIconUrl: 'history', // 使用历史记录图标
+            favIconUrl: this.getFaviconUrl(h.url),
           })),
         )
       }
@@ -285,16 +285,12 @@ class SearchUI {
       const el = document.createElement('div')
       el.className = `search-item ${index === 0 ? 'selected' : ''}`
 
-      // 图标来源：一律本地生成 / 页面自报，不发起第三方请求（Privacy First）
+      // 图标来源：站点 favicon 走 Chrome 内置服务（本地缓存，不发第三方请求），其余本地生成
       let iconSrc = item.favIconUrl
-      if (
-        (item.type === 'bookmark' || item.type === 'history') &&
-        (!iconSrc || iconSrc === 'bookmark' || iconSrc === 'history')
-      ) {
-        iconSrc = item.type === 'bookmark' ? this.getBookmarkIcon() : this.getHistoryIcon()
-      } else if (item.type === 'search-engine') {
+      if (item.type === 'search-engine') {
         iconSrc = this.getSearchIcon()
-      } else if (!iconSrc || iconSrc === 'default') {
+      } else if (!iconSrc || iconSrc === 'default' || iconSrc === 'bookmark' || iconSrc === 'history') {
+        // 兼容旧标记值（bookmark/history）：取不到 favicon 时回退地球图标
         iconSrc = this.getDefaultIcon()
       }
 
@@ -506,10 +502,20 @@ class SearchUI {
     }
   }
 
-  /** 图片 src 白名单：只放行 http/https/data:image，其余回退内置图标 */
+  /**
+   * Chrome 内置 favicon 服务：从浏览器本地缓存读取站点图标，不发第三方请求（Privacy First）。
+   * 需在 manifest 的 web_accessible_resources 暴露 _favicon/*。
+   * 返回 null 表示无有效 URL（如 file: 等），renderList 会回退默认图标。
+   */
+  getFaviconUrl(url) {
+    if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) return null
+    return chrome.runtime.getURL(`/_favicon/?pageUrl=${encodeURIComponent(url)}&size=32`)
+  }
+
+  /** 图片 src 白名单：放行 http/https、扩展内置 favicon、data:image，其余回退内置图标 */
   safeImageSrc(src) {
     if (typeof src !== 'string') return this.getDefaultIcon()
-    if (/^(https?:\/\/|data:image\/)/i.test(src)) return src
+    if (/^(https?:\/\/|chrome-extension:\/\/|data:image\/)/i.test(src)) return src
     return this.getDefaultIcon()
   }
 

@@ -65,7 +65,7 @@ Chrome / Edge 的 Manifest V3 扩展，键盘驱动的**标签页切换器 + 全
 - 所有可见文案走 `chrome.i18n.getMessage()`，`en` 与 `zh_CN` 两个 locale 同步维护；新增文案两处都加。
 - 渲染不可信数据（标题、URL、favicon、历史项）一律用 DOM API（`textContent` / `setAttribute` / `createElementNS`），**禁止拼进 `innerHTML`**；图片 src 走 `safeImageSrc()` 白名单，跳转 URL 走 `safeUrl()` 白名单；`window.open` 带 `noopener,noreferrer`。
 - 搜索输入有 150ms 防抖 + `searchRequestId` 丢弃过期响应；新增异步查询须沿用此模式。
-- 搜索面板 UI 全程不发第三方网络请求（书签/历史图标走内置 SVG）；不要引入 favicon 外链服务。
+- 搜索面板 UI 全程不发第三方网络请求：书签/历史左侧 favicon 走 Chrome 内置 `chrome-extension://<id>/_favicon/`（读本地缓存，需 manifest 的 `web_accessible_resources` 暴露 `_favicon/*`），右侧 `source-badge` 为内置 SVG 来源标记，`safeImageSrc()` 放行 `chrome-extension://`；不要引入 favicon 外链服务。
 - 样式改动保持玻璃拟态：`rgba(255,255,255,0.6)` + `backdrop-filter: blur(25px) saturate(180%)` + 白色内描边；选中态用低饱和蓝 `rgba(59,130,246,0.12)`，避免实心高亮。
 - content script 入口（`handleKeydown`、`keyup`、`initOverlay`、`initSearchUI`）先调 `isExtensionAlive()`；扩展重载后旧页面的旧 content script 的 `chrome.*` 会抛 `Extension context invalidated`，静默退出即可。`storage.sync` 读到的 `shortcut`/`searchShortcut` 必须过 `isValidShortcut()`（缺 key/code/modifiers 则回退默认）；`isShortcutMatch` 对 `event.key`/`event.code`/config 字段做字符串类型保护，不得直接 `.toLowerCase()`。
 - 提交信息用英文短句，形如 `UI Polish: ...` / `Fix ...`。
