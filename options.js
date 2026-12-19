@@ -3,33 +3,37 @@
  * 处理快捷键的录制和保存
  */
 
-// 默认快捷键配置：Command + E 切换、Command + D 搜索
-const DEFAULT_TAB_SHORTCUT = {
-  modifiers: ['metaKey'],
-  key: 'e',
-  code: 'KeyE',
-  display: 'Command + E',
-}
+// 平台自适应默认快捷键：macOS 用 Command+E/D，Windows/Linux 用 Alt+E/D
+const IS_MAC = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '')
+const DEFAULT_TAB_SHORTCUT = IS_MAC
+  ? {modifiers: ['metaKey'], key: 'e', code: 'KeyE', display: 'Command + E'}
+  : {modifiers: ['altKey'], key: 'e', code: 'KeyE', display: 'Alt + E'}
 
-const DEFAULT_SEARCH_SHORTCUT = {
-  modifiers: ['metaKey'],
-  key: 'd',
-  code: 'KeyD',
-  display: 'Command + D',
-}
+const DEFAULT_SEARCH_SHORTCUT = IS_MAC
+  ? {modifiers: ['metaKey'], key: 'd', code: 'KeyD', display: 'Command + D'}
+  : {modifiers: ['altKey'], key: 'd', code: 'KeyD', display: 'Alt + D'}
 
-// 旧版默认值（Option+` / Option+D）：仅当存储值与此完全一致时视为未自定义，按新默认处理
-const LEGACY_TAB_SHORTCUT = {modifiers: ['altKey'], key: 'Backquote', code: 'Backquote'}
-const LEGACY_SEARCH_SHORTCUT = {modifiers: ['altKey'], key: 'd', code: 'KeyD'}
+// 视为"未自定义"的旧默认值；命中任一即迁移到当前平台默认：
+// - Option+` / Option+D（更早版本）
+// - Command+E / Command+D（旧默认，让 Windows 老用户从不可用的 Win 键自动迁移）
+const LEGACY_TAB_SHORTCUTS = [
+  {modifiers: ['altKey'], key: 'Backquote', code: 'Backquote'},
+  {modifiers: ['metaKey'], key: 'e', code: 'KeyE'},
+]
+const LEGACY_SEARCH_SHORTCUTS = [
+  {modifiers: ['altKey'], key: 'd', code: 'KeyD'},
+  {modifiers: ['metaKey'], key: 'd', code: 'KeyD'},
+]
 
-function isLegacyDefault(value, legacy) {
-  return (
-    !!value &&
-    value.code === legacy.code &&
-    value.key === legacy.key &&
-    Array.isArray(value.modifiers) &&
-    value.modifiers.length === legacy.modifiers.length &&
-    value.modifiers.every((m, i) => m === legacy.modifiers[i])
+function isLegacyDefault(value, legacies) {
+  return legacies.some(
+    (legacy) =>
+      !!value &&
+      value.code === legacy.code &&
+      value.key === legacy.key &&
+      Array.isArray(value.modifiers) &&
+      value.modifiers.length === legacy.modifiers.length &&
+      value.modifiers.every((m, i) => m === legacy.modifiers[i]),
   )
 }
 
@@ -69,9 +73,9 @@ const statusMsg = document.getElementById('status')
  */
 function formatShortcut(shortcut) {
   const parts = []
-  if (shortcut.modifiers.includes('metaKey')) parts.push('Command')
+  if (shortcut.modifiers.includes('metaKey')) parts.push(IS_MAC ? 'Command' : 'Win')
   if (shortcut.modifiers.includes('ctrlKey')) parts.push('Ctrl')
-  if (shortcut.modifiers.includes('altKey')) parts.push('Option')
+  if (shortcut.modifiers.includes('altKey')) parts.push(IS_MAC ? 'Option' : 'Alt')
   if (shortcut.modifiers.includes('shiftKey')) parts.push('Shift')
 
   let keyDisplay = shortcut.key
@@ -90,10 +94,10 @@ const searchEngineUrlInput = document.getElementById('search-engine-url')
 function init() {
   applyI18n()
   chrome.storage.sync.get(['shortcut', 'searchShortcut', 'searchEngineUrl'], (result) => {
-    if (isValidShortcut(result.shortcut) && !isLegacyDefault(result.shortcut, LEGACY_TAB_SHORTCUT)) {
+    if (isValidShortcut(result.shortcut) && !isLegacyDefault(result.shortcut, LEGACY_TAB_SHORTCUTS)) {
       shortcuts.tab = result.shortcut
     }
-    if (isValidShortcut(result.searchShortcut) && !isLegacyDefault(result.searchShortcut, LEGACY_SEARCH_SHORTCUT)) {
+    if (isValidShortcut(result.searchShortcut) && !isLegacyDefault(result.searchShortcut, LEGACY_SEARCH_SHORTCUTS)) {
       shortcuts.search = result.searchShortcut
     }
     if (result.searchEngineUrl) {

@@ -44,8 +44,10 @@ Chrome / Edge 的 Manifest V3 扩展，键盘驱动的**标签页切换器 + 全
 
   新增 action 时两处都要改：`background.js` 的 `onMessage` 与调用方。异步响应必须 `return true`。
 - **存储键**（`chrome.storage.sync`）：`shortcut`（切换器）、`searchShortcut`（搜索面板）、`searchEngineUrl`（默认 `https://www.google.com/search?q=%s`）。content 页监听 `storage.onChanged` 实时更新。
-- **快捷键默认值**：`Command + E` 切换、`Command + D` 搜索。三处需保持一致：`content.js` 的 `DEFAULT_*`、`options.js` 的 `DEFAULT_*`、`README.md`。
-  - `Command + E` 走 content script `keydown`（capture 阶段）+ `preventDefault()`。
+- **快捷键默认值（平台自适应）**：macOS 为 `Command + E` 切换、`Command + D` 搜索；Windows/Linux 为 `Alt + E` 切换、`Alt + D` 搜索。检测用 `navigator.platform`/`userAgent`（`IS_MAC`）。三处需保持一致：`content.js` 的 `DEFAULT_*`、`options.js` 的 `DEFAULT_*`、`README.md`。
+  - Windows 上 `metaKey` 是 Win 键：`Win+E` 被资源管理器占用、网页收不到，故改用 `altKey`。旧 Command 默认值（`LEGACY_*_SHORTCUTS`）视为未自定义，自动迁移到平台默认；用户自定义值不受影响。
+  - `options.js` 的 `formatShortcut()` 也按平台显示修饰键名（macOS: Command/Option，其他: Win/Alt）。
+  - 切换键走 content script `keydown`（capture 阶段）+ `preventDefault()`；`keyup` 释放对应修饰键时切换（`modifierKeys` 映射已含 Alt）。
   - **macOS 上 `Command + D` 是 Chrome 菜单级快捷键（Bookmark This Tab…），网页 `keydown` 拦不住**（`preventDefault` 无效）。因此搜索另走 `manifest.json` 的 `commands.open-search`（`chrome.commands`），用户在 `chrome://extensions/shortcuts` 手动把它绑成 `Command + D` 后由 Chrome 路由到扩展。Chrome 不允许安装时自动抢占该键，只能手动绑。
   - `keydown` 与 command 对同一按键有 120ms 去重守卫（`lastSearchToggleAt`），防止双重 toggle。
   - 受限页（`chrome://`、Web Store）不注入 content script，快捷键不生效。

@@ -83,7 +83,7 @@ const document = {
 }
 const ctx = vm.createContext({
   chrome, document, console,
-  navigator: {userAgent: 'Mozilla/5.0 Chrome/120 Safari/537.36'},
+  navigator: {platform: 'Win32', userAgent: 'Mozilla/5.0 Chrome/120 Safari/537.36'},
   URL, Map, Set, Promise, Object, Array, JSON, String, Number, Date, Math, RegExp, Error,
   setTimeout, clearTimeout,
 })
@@ -150,6 +150,47 @@ if (loaded) {
   ok('isShortcutMatch: 边界输入不抛错且判定正确', pass === cases.length, `${pass}/${cases.length}`)
 }
 
+// ---- 5b. 平台自适应默认快捷键（Windows=Alt, macOS=Command）----
+if (loaded) {
+  const tab = get('DEFAULT_TAB_SHORTCUT')
+  const search = get('DEFAULT_SEARCH_SHORTCUT')
+  ok('Windows 默认切换键 Alt+E',
+    tab.modifiers.length === 1 && tab.modifiers[0] === 'altKey' && tab.code === 'KeyE',
+    JSON.stringify(tab))
+  ok('Windows 默认搜索键 Alt+D',
+    search.modifiers.length === 1 && search.modifiers[0] === 'altKey' && search.code === 'KeyD',
+    JSON.stringify(search))
+  // 迁移：旧 Command 默认值被判为 legacy，应回落到平台默认
+  const legacy = get('isLegacyDefault')
+  ok('旧 Command 默认值被识别为 legacy（触发迁移）',
+    legacy({modifiers: ['metaKey'], key: 'e', code: 'KeyE'}, get('LEGACY_TAB_SHORTCUTS')) === true &&
+    legacy({modifiers: ['metaKey'], key: 'd', code: 'KeyD'}, get('LEGACY_SEARCH_SHORTCUTS')) === true)
+  // 用户自定义值不应被误判为 legacy
+  ok('用户自定义快捷键不被误判为 legacy',
+    legacy({modifiers: ['ctrlKey'], key: 'k', code: 'KeyK'}, get('LEGACY_TAB_SHORTCUTS')) === false)
+}
+
+// ---- 5c. macOS 平台走 Command 默认 ----
+{
+  try {
+    const macCtx = vm.createContext({
+      chrome, document, console,
+      navigator: {platform: 'MacIntel', userAgent: 'Mozilla/5.0 Chrome/120 Safari/537.36'},
+      URL, Map, Set, Promise, Object, Array, JSON, String, Number, Date, Math, RegExp, Error,
+      setTimeout, clearTimeout,
+    })
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'content.js'), 'utf8'), macCtx, {filename: 'content.js(mac)'})
+    const macTab = vm.runInContext('DEFAULT_TAB_SHORTCUT', macCtx)
+    const macSearch = vm.runInContext('DEFAULT_SEARCH_SHORTCUT', macCtx)
+    ok('macOS 默认切换键 Command+E',
+      macTab.modifiers[0] === 'metaKey' && macTab.code === 'KeyE', JSON.stringify(macTab))
+    ok('macOS 默认搜索键 Command+D',
+      macSearch.modifiers[0] === 'metaKey' && macSearch.code === 'KeyD', JSON.stringify(macSearch))
+  } catch (e) {
+    ok('macOS 平台默认值', false, e.message)
+  }
+}
+
 // ---- 6. safeUrl / safeImageSrc 白名单 ----
 if (SearchUI) {
   // 提供一个带 getDefaultIcon 的 this，供 safeImageSrc 拒绝分支回退
@@ -186,7 +227,7 @@ if (loaded) {
 for (const f of ['content.js', 'options.js']) {
   try {
     const src = fs.readFileSync(path.join(ROOT, f), 'utf8')
-    const c = vm.createContext({chrome, document, console, URL, Map, Set, Promise, Object, Array, JSON, String, Number, Date, Math, RegExp, Error, setTimeout})
+    const c = vm.createContext({chrome, document, console, navigator: {platform: 'Win32'}, URL, Map, Set, Promise, Object, Array, JSON, String, Number, Date, Math, RegExp, Error, setTimeout})
     vm.runInContext(src, c, {filename: f})
     const valid = vm.runInContext('isValidShortcut', c)
     ok(`${f}: isValidShortcut 拒绝缺字段`,

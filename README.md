@@ -6,8 +6,8 @@ A powerful, keyboard-centric Chrome extension that combines efficient tab switch
 
 ## Features
 
-- **Quick Tab Switching**: Press `Command + E` (customizable) to view and switch between the 5 most recently used tabs in the current window with a visual preview.
-- **Universal Search**: Press `Command + D` (customizable) to open the all-in-one search panel.
+- **Quick Tab Switching**: Press `Alt + E` on Windows/Linux or `Command + E` on macOS (customizable) to view and switch between the 5 most recently used tabs in the current window with a visual preview.
+- **Universal Search**: Press `Alt + D` on Windows/Linux or `Command + D` on macOS (customizable) to open the all-in-one search panel.
   - Search open **Tabs**
   - Search **Bookmarks**
   - Search Browsing **History**
@@ -26,10 +26,14 @@ A powerful, keyboard-centric Chrome extension that combines efficient tab switch
 
 ## Usage
 
-- **Switch Tabs**: `Command + E` (Default) -> Use Arrow keys to select -> Release keys or Press Enter.
-- **Search**: `Command + D` (Default) -> Type query -> Select result -> Enter.
+- **Switch Tabs**: `Alt + E` (Windows/Linux) / `Command + E` (macOS) -> Use Arrow keys to select -> Release keys or Press Enter.
+- **Search**: `Alt + D` (Windows/Linux) / `Command + D` (macOS) -> Type query -> Select result -> Enter.
+
+Defaults are platform-adaptive: `Alt + E` / `Alt + D` on Windows and Linux, `Command + E` / `Command + D` on macOS. If you previously saved the old Command defaults on Windows, they are migrated automatically. Both shortcuts can be customized in the options page.
 
 > **macOS `Command + D` one-time setup**: Chrome's `Command + D` is a menu-level "Bookmark This Tab…" shortcut that web pages cannot block. After loading or reloading the extension, open `chrome://extensions/shortcuts`, find **Open the search panel** and set it to `Command + D`. Then the extension command takes over.
+>
+> On Windows/Linux, `Alt + D` is already the suggested key for the **Open the search panel** command; verify or bind it at `chrome://extensions/shortcuts` if it does not work.
 >
 > On restricted pages (`chrome://`, Chrome Web Store) content scripts don't run, so shortcuts do nothing there.
 

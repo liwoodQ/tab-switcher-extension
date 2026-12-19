@@ -2,7 +2,18 @@
 
 > 仅保留最近 5 个版本；更早见 `docs/CHANGELOG-archive.md`，完整提交记录见 `git log`。最近更新：2026-12-19。
 
-## 当前版本：v1.1.18（搜索框所有已打开标签页优先显示书签名称，2026-12-19）
+## 当前版本：v1.1.19（快捷键平台自适应：Windows 用 Alt+E/Alt+D，2026-12-19）
+
+- 原因：默认快捷键硬编码为 `metaKey`（Command）；Windows 上 metaKey 是 Win 键，`Win+E` 被资源管理器占用且网页收不到，切换器完全不可用。
+- 方案：
+  - `content.js` / `options.js` 新增 `IS_MAC`（`navigator.platform`/`userAgent` 判断）：macOS 默认 `Command+E`/`Command+D`，Windows/Linux 默认 `Alt+E`/`Alt+D`。
+  - `LEGACY_*_SHORTCUTS` 扩为数组，纳入旧 Command 默认值 → 保存过旧默认的用户自动迁移到平台默认；用户自定义值不受影响。
+  - `options.js` `formatShortcut()` 按平台显示修饰键名（macOS: Command/Option，其他: Win/Alt）；`options.html` 提示文案去硬编码 Command。
+  - `manifest.json` 未改：`commands.open-search` 的 suggested_key 本就是 Windows=Alt+D / mac=Command+D。
+- 验证：`node check.mjs` 28/28 通过（新增 Windows/macOS 平台默认值、legacy 迁移、自定义值不误判断言）。
+- 待用户手动验证：Windows 浏览器加载扩展后 `Alt+E` 唤出切换器、`Alt+D` 唤出搜索面板（搜索另可在 `chrome://extensions/shortcuts` 确认 `Open the search panel` 绑定）。
+
+## 历史版本：v1.1.18（搜索框所有已打开标签页优先显示书签名称，2026-12-19）
 
 - 原因：v1.1.17 只用锁定书签名（`TAB_BOOKMARK_KEY`），未被切换器锁定过的 tab 即便 URL 命中书签仍显示页面标题。
 - 方案：
@@ -37,9 +48,4 @@
 - 限制：`file://` 书签无 favicon（内置服务不支持），回退地球图标；`https://` 正常。
 - 验证：4 个 JS `node --check` 通过；manifest JSON 合法；favicon URL 生成与白名单冒烟通过。
 
-## 历史版本：v1.1.14（搜索面板尺寸调整，2026-12-18）
-
-- `search.css`：宽度 600px → 780px（+30%）；`top: 20%` → `25%`（下移）；结果列表由 `max-height: 400px` 改为固定 `height: 260px`（行高 40px × 6 + 间距 4px × 5），`.search-item` 固定行高 40px + `flex-shrink: 0`，保证固定展示 6 行。
-- 仅样式调整，无逻辑变更。
-
-查看更早版本（v1.1.13 及以前）见 `docs/CHANGELOG-archive.md`，完整提交记录见 `git log`。
+查看更早版本（v1.1.14 及以前）见 `docs/CHANGELOG-archive.md`，完整提交记录见 `git log`。

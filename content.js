@@ -217,22 +217,37 @@ function moveSelection(direction) {
   updateSelection()
 }
 
-// 默认快捷键：Command + E 切换、Command + D 搜索（Cmd+D 由 capture 阶段 preventDefault 拦截，覆盖浏览器"添加书签"）
-const DEFAULT_TAB_SHORTCUT = {modifiers: ['metaKey'], key: 'e', code: 'KeyE'}
-const DEFAULT_SEARCH_SHORTCUT = {modifiers: ['metaKey'], key: 'd', code: 'KeyD'}
+// 平台自适应默认快捷键：macOS 用 Command+E/D，Windows/Linux 用 Alt+E/D。
+// Windows 上 metaKey=Win 键，Win+E 被系统占用且网页收不到，故改用 Alt。
+const IS_MAC = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '')
+const DEFAULT_TAB_SHORTCUT = IS_MAC
+  ? {modifiers: ['metaKey'], key: 'e', code: 'KeyE'}
+  : {modifiers: ['altKey'], key: 'e', code: 'KeyE'}
+const DEFAULT_SEARCH_SHORTCUT = IS_MAC
+  ? {modifiers: ['metaKey'], key: 'd', code: 'KeyD'}
+  : {modifiers: ['altKey'], key: 'd', code: 'KeyD'}
 
-// 旧版默认值（Option+` / Option+D）：仅当存储值与此完全一致时视为未自定义，迁移到新默认
-const LEGACY_TAB_SHORTCUT = {modifiers: ['altKey'], key: 'Backquote', code: 'Backquote'}
-const LEGACY_SEARCH_SHORTCUT = {modifiers: ['altKey'], key: 'd', code: 'KeyD'}
+// 视为"未自定义"的旧默认值；命中任一即迁移到当前平台默认：
+// - Option+` / Option+D（更早版本）
+// - Command+E / Command+D（旧默认，让 Windows 老用户从不可用的 Win 键自动迁移）
+const LEGACY_TAB_SHORTCUTS = [
+  {modifiers: ['altKey'], key: 'Backquote', code: 'Backquote'},
+  {modifiers: ['metaKey'], key: 'e', code: 'KeyE'},
+]
+const LEGACY_SEARCH_SHORTCUTS = [
+  {modifiers: ['altKey'], key: 'd', code: 'KeyD'},
+  {modifiers: ['metaKey'], key: 'd', code: 'KeyD'},
+]
 
-function isLegacyDefault(value, legacy) {
-  return (
-    !!value &&
-    value.code === legacy.code &&
-    value.key === legacy.key &&
-    Array.isArray(value.modifiers) &&
-    value.modifiers.length === legacy.modifiers.length &&
-    value.modifiers.every((m, i) => m === legacy.modifiers[i])
+function isLegacyDefault(value, legacies) {
+  return legacies.some(
+    (legacy) =>
+      !!value &&
+      value.code === legacy.code &&
+      value.key === legacy.key &&
+      Array.isArray(value.modifiers) &&
+      value.modifiers.length === legacy.modifiers.length &&
+      value.modifiers.every((m, i) => m === legacy.modifiers[i]),
   )
 }
 
@@ -257,10 +272,10 @@ let shortcuts = {
 
 // 初始化时读取配置
 chrome.storage.sync.get(['shortcut', 'searchShortcut'], (result) => {
-  if (isValidShortcut(result.shortcut) && !isLegacyDefault(result.shortcut, LEGACY_TAB_SHORTCUT)) {
+  if (isValidShortcut(result.shortcut) && !isLegacyDefault(result.shortcut, LEGACY_TAB_SHORTCUTS)) {
     shortcuts.tab = result.shortcut
   }
-  if (isValidShortcut(result.searchShortcut) && !isLegacyDefault(result.searchShortcut, LEGACY_SEARCH_SHORTCUT)) {
+  if (isValidShortcut(result.searchShortcut) && !isLegacyDefault(result.searchShortcut, LEGACY_SEARCH_SHORTCUTS)) {
     shortcuts.search = result.searchShortcut
   }
 })
@@ -271,12 +286,12 @@ chrome.storage.onChanged.addListener((changes, namespace) => {
     if (changes.shortcut) {
       const v = changes.shortcut.newValue
       shortcuts.tab =
-        isValidShortcut(v) && !isLegacyDefault(v, LEGACY_TAB_SHORTCUT) ? v : {...DEFAULT_TAB_SHORTCUT}
+        isValidShortcut(v) && !isLegacyDefault(v, LEGACY_TAB_SHORTCUTS) ? v : {...DEFAULT_TAB_SHORTCUT}
     }
     if (changes.searchShortcut) {
       const v = changes.searchShortcut.newValue
       shortcuts.search =
-        isValidShortcut(v) && !isLegacyDefault(v, LEGACY_SEARCH_SHORTCUT) ? v : {...DEFAULT_SEARCH_SHORTCUT}
+        isValidShortcut(v) && !isLegacyDefault(v, LEGACY_SEARCH_SHORTCUTS) ? v : {...DEFAULT_SEARCH_SHORTCUT}
     }
   }
 })
