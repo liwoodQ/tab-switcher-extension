@@ -1,0 +1,4 @@
+#!/bin/sh
+# 提交前跑零依赖自检（真实源码断言，覆盖历次踩过的坑）
+cd "$(git rev-parse --show-toplevel)" || exit 1
+node check.mjs

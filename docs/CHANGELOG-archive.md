@@ -1,0 +1,177 @@
+# 变更记录归档 — Tab Switcher & Search
+
+> v1.1.13 及更早版本。当前版本见仓库根 `CHANGELOG.md`。
+
+## 历史版本：v1.1.13（截图缓存持久化，修复 worker 休眠后缩略图丢失，2026-12-18）
+
+- 现象：切换器缩略图一开始有，过一会儿全部变默认 favicon。
+- 根因：`screenshotCache` 是纯内存 Map，MV3 service worker 空闲约 30 秒休眠重启后清空。
+- 方案：截图缓存改为内存 Map + `chrome.storage.session`（`SCREENSHOT_KEY`）持久化；上限从 50 降到 20 控制 session 占用；`getAllTabs()` 读截图前先 `restoreScreenshotCache()`（worker 重启后恢复），`onRemoved` 同时清内存与 session。
+- 验证：`node --check` 通过；冒烟模拟 worker 重启（内存清空 → session 恢复 2 张 → 关闭 tab 清理）。
+- 已知限制：`captureVisibleTab` 只能抓当前活动 tab，非活动 tab 从一开始就没有缩略图（回退 favicon），属设计限制；本次修复的是“已有截图 worker 重启后丢失”。
+
+## 历史版本：v1.1.12（切换器书签名锁定，URL 变化不再掉名，2026-12-18）
+
+- 现象：切换器标签一开始显示书签名，tab 内导航到非书签 URL 后掉回页面标题。
+- 方案：`background.js` 新增 `tabId → 书签名` 锁定缓存，存 `chrome.storage.session`（MV3 worker 休眠重启不丢、浏览器关闭自动清空）。`getAllTabs()` 优先取锁定值，仅当该 tab 未锁定且当前 URL 命中书签时写入一次；之后 URL 再变也保持锁定名。`chrome.tabs.onRemoved` 同时清理截图缓存与锁定项。
+- 验证：`node --check` 通过；冒烟覆盖首次命中→写入、URL 两次变化→仍保持、tab 关闭→清除。
+- 文件：`background.js`、`AGENTS.md`
+
+## 历史版本：v1.1.11（修复书签/历史来源图标显示破图，2026-12-18）
+
+- 现象：搜索结果右侧的 bookmark/history 来源图标显示为浏览器破图；左侧同类图标因有 `onerror` 回退成地球，掩盖了问题。
+- 根因：`getBookmarkIcon()` 的内嵌 SVG 中 `<path>` 有**两个 `d` 属性**（非法 XML）；`getHistoryIcon()` 的路径数据含非法命令（`M13 3f3c...` 中的 `f`）。两个 base64 从旧版起就是坏的，此前未被察觉。
+- 修复：用标准 Material 图标路径重写两个 base64（书签 `bookmark`、历史 `history`，统一 `#9ca3af`），右侧 `source-badge` 的 img 加 `onerror` 兜底（异常时移除 badge，不留破图）。
+- 验证：`node --check` 通过；解码后两个 SVG 均为单一 `<path>` + 单一 `d` 属性，形状合法；旧坏数据已无残留。
+
+## 历史版本：v1.1.10（搜索结果右侧来源图标 + 切换器显示书签名称，2026-12-18）
+
+- `search-ui.js` / `search.css`：结果项右侧新增 `source-badge`，bookmark/history 项常驻显示书签/历史小图标（左侧图标保留；右侧 `Open →` 提示仍为 hover/选中才显）。
+- `background.js`：新增 `getBookmarkTitleMap()`（`chrome.bookmarks.getTree()` 递归建 URL→书签名称，重复 URL 取首次）；`getAllTabs()` 并发取书签映射，为每个 tab 附加 `bookmarkTitle`。
+- `content.js`：切换卡片标题改为 `tab.bookmarkTitle || tab.title`，URL 命中书签时显示书签名称。
+- 说明：Vivaldi 书签文件 `~/Library/Application Support/Vivaldi/Default/Bookmarks` 为标准 Chromium JSON（`roots` 递归 `children`、`type:"url"` 带 `name`/`url`），扩展无权直读本地文件，改用 `chrome.bookmarks` API（返回字段为 `title`）。
+- 验证：4 个 JS `node --check` 通过；用真实 Vivaldi 书签文件冒烟：477 个 URL 节点，roots 完整，映射命中正确。
+
+## 历史版本：v1.1.9（修复 Vivaldi 报错：isShortcutMatch TypeError + 扩展上下文失效，2026-12-17）
+
+- `content.js` `isShortcutMatch()`：`event.key` / `event.code` / `shortcutConfig.{key,code,modifiers}` 均先做类型保护，只有非空字符串才 `.toLowerCase()` / 比较；畸形配置/空事件返回 `false`，不再抛 `Cannot read properties of undefined (reading 'toLowerCase')`。
+- `content.js` 新增 `isValidShortcut()`：`storage.sync` 的 `shortcut`/`searchShortcut`（首次读取 + `onChanged`）必须为 `{modifiers: [], key: non-empty string, code: non-empty string}`，否则回退默认；`options.js` 同步校验（防坏数据在 `formatShortcut` 崩）。
+- `content.js` 新增 `isExtensionAlive()`（检查 `chrome.runtime.id`）；`handleKeydown`、`keyup`、`initOverlay`、`initSearchUI` 入口检查，扩展重载/禁用后旧页面的旧脚本不再抛 `Uncaught Error: Extension context invalidated`（原 `content.js:28` 的 `chrome.runtime.getURL`）。
+- 验证：4 个 JS `node --check` 通过；冒烟覆盖 `event.key` 缺失、config 缺 `key`、config 为 undefined、空事件、正常 `Cmd+D`。
+
+## 历史版本：v1.1.8（内置页面匹配优先级提到标签页前，2026-12-17）
+
+- `search-ui.js` `handleSearch` 重排：`URL 直开项 → 内置页面匹配 → 标签页 → 书签 → 历史记录 → 网页搜索（仍固定最后）`。
+- 其余逻辑不变（`matchInternalPages()` 去重、最多 5 条、前缀命中优先）。
+
+## 历史版本：v1.1.7（常用内置页面加入搜索匹配，排序倒数第二、网页搜索置底，2026-12-17）
+
+- `search-ui.js` 顶部新增 `INTERNAL_PAGES`：11 条常用内置页（扩展程序、扩展快捷键、设置、历史记录、下载内容、书签管理器、版本信息、实验性功能、密码管理、搜索引擎设置、新标签页），各带中英标题与关键词。
+- 新增 `matchInternalPages()`：按标题/别名/URL 片段 `includes` 匹配，前缀命中优先，最多返回 5 条；中文界面用中文标题（`chrome.i18n.getUILanguage()` 判断 zh）。
+- `handleSearch` 结果顺序改为：URL 直开项（如有）→ 标签页 → 书签 → 历史记录 → **内置页面匹配（倒数第二）** → **网页搜索（固定最后）**；原"Web 搜索插索引 1"逻辑移除。内置页结果与已出现的 `internal-url` URL 去重。
+- `renderList`：`internal-url` 且标题与 URL 不同时，补显示 URL 第二行（标题即 URL 的直开项仍只显示一行）。
+
+## 历史版本：v1.1.6（搜索框支持内置地址直开：chrome://、edge://、quark:// 等，2026-12-17）
+
+- 限制说明：Chromium 无 API 读取/枚举浏览器内置页面与私有 scheme 映射（Quark 等分支的 `quark://` 为编译期硬编码），无法自动发现，只能支持用户输入后打开。
+- `search-ui.js`：新增 `isInternalUrl()`（`scheme://` 非 http/https、`about:xxx`；排除 `javascript:/data:/file:/blob:/vbscript:/filesystem:`）；`handleSearch` 命中时生成 `internal-url` 项（优先于普通 URL 项）；`renderList` 该项只显标题、动作文案 Open。
+- `search-ui.js`：`executeAction` 的 `internal-url` 走 `openInternalUrl()` → `OPEN_URL` 消息；失败时 `aliasInternalUrl()` 按 UA 猜前缀重试一次（Edg→edge、OPR→opera、Quark→quark、Vivaldi→vivaldi、YaBrowser→browser）。
+- `background.js`：新增 `isOpenableInternalUrl()`（同白名单）与 `OPEN_URL` 消息处理 → `chrome.tabs.create({url})`，返回 `{success}`（`chrome.runtime.lastError` 判失败）。
+- 验证：4 个 JS `node --check` 通过；`isInternalUrl` 11/11 冒烟通过；UA 别名（Edge/Quark/Chrome）结果符合预期。
+
+## 历史版本：v1.1.5（修复首次展开搜索/切换器闪现未样式化内容，2026-12-17）
+
+- 现象：新标签页首次按 `⌘D` 时闪出一个巨大放大镜图标，再次触发不再出现（每开新标签页复现）。
+- 根因：`SearchUI` 惰性构造时才注入 `search.css` `<link>`，CSS 异步加载前 `.hidden` 规则尚未生效，内联 SVG 以默认 300×150 尺寸渲染。`content.js` 的 `initOverlay()` 对 `style.css` 有同类竞态（仅首次）。
+- 修复：`search-ui.js` `init()` 与 `content.js` `initOverlay()` 给容器加内联 `display: none`，CSS `<link>` 的 `load`/`error` 事件后再置空（搜索面板加载完成且 `isVisible` 时补 `this.input.focus()`）。
+- 文件：`search-ui.js`、`content.js`
+
+## 历史版本：v1.1.4（切换器 UI 整体放大 30%，2026-12-17）
+
+仅 `style.css` 切换器尺寸 ×1.3：卡片 144→188px，缩略图高度 90→117px，信息栏 30→39px，大 favicon 32→42px，小 favicon 14→18px，标题 12→16px；容器 padding 20→26px、圆角 24→30px，卡片圆角 12→16px，列表 gap 12→16px。搜索面板未动。
+
+## 历史版本：v1.1.3（macOS Cmd+D 走 commands 通道 + 切换器 MRU 前 5，2026-12-17）
+
+| 项 | 内容 |
+|---|---|
+| 修复 | 实测 macOS 上 `Command + D` 仍触发 Chrome 书签。原因是 macOS 的 `Cmd+D` 是 Cocoa 菜单级快捷键（Bookmark This Tab…），先于网页拿到按键，content script 的 `keydown + preventDefault` 拦不住（v1.1.2 判断错误）。 |
+| 方案 | `manifest.json` 增加 `commands.open-search`（mac 建议键 `Command+D`，default `Alt+D`）；`background.js` 的 `chrome.commands.onCommand` 给当前 tab 的 content script 发 `TOGGLE_SEARCH`；content.js 收到后 `toggleSearchUI()`。与 keydown 有 120ms 去重守卫。 |
+| 用户动作 | Chrome 不允许扩展安装时自动抢占书签快捷键 → 需在 `chrome://extensions/shortcuts` 把 **Open the search panel** 手动设为 `⌘D`（一次即可）。 |
+| 切换器 | `background.js` 的 `getAllTabs()` 改为按 `tab.lastAccessed`（Chrome 121+）倒序取最近 5 个（`MAX_SWITCHER_TABS = 5`）；`GET_ALL_TABS` 搜索初始列表不受影响。 |
+| 文件 | `manifest.json`、`background.js`、`content.js`、`README.md`、`AGENTS.md` |
+
+## 历史版本：v1.1.2（默认快捷键改为 Command+E / Command+D，2026-12-17）
+
+| 功能 | 默认值 | 配置键 |
+|---|---|---|
+| 唤出标签切换器 | `Command + E` | `shortcut` |
+| 唤出搜索面板 | `Command + D` | `searchShortcut` |
+
+- `keydown` 监听升到 **capture 阶段**；`Cmd+E` 在普通网页可生效。
+- ~~`Cmd+D` 在普通网页可覆盖 Chrome「添加书签」~~ —— 该结论仅对 Windows/Linux 的 `Ctrl+D` 成立，macOS `Cmd+D` 无效，见 v1.1.3。
+- 存储迁移：旧默认（`Option + \`` / `Option + D`）经 `isLegacyDefault()` 判定为未自定义，自动改用新默认；用户自定义值保留。
+- 改动文件：`content.js`、`options.js`、`options.html`、`README.md`、`AGENTS.md`。
+
+## 历史版本：v1.1.1（安全与性能加固，2026-12-17）
+
+代码修复，无 manifest 版本号变更（仍为 1.1）。修复清单：
+
+| 类别 | 文件 | 修复内容 | 严重度 |
+|---|---|---|---|
+| 安全/XSS | `search-ui.js` | `renderList` 由 `innerHTML` 字符串拼接改为 DOM API 构建；新增 `safeImageSrc()` 图片 src 白名单 | 🔴 高 |
+| 隐私 | `search-ui.js` | 移除书签/历史 favicon 的 `google.com/s2` 外链请求，改用内置 SVG，兑现 Privacy First | 🟠 中 |
+| 安全/跳转 | `search-ui.js` | 新增 `safeUrl()` 协议白名单（仅 http/https），`window.open` 加 `noopener,noreferrer`，搜索引擎 URL 校验 `%s` 占位符 | 🟡 低 |
+| 安全/权限 | `manifest.json` + `content.js` | 删除未使用的 `scripting` 权限；favicon src 同样过白名单 | 🟡 低 |
+| 性能 | `content.js` | 切换器 `renderTabs` 拆分出 `updateSelection`，方向键只切 class 不重建 DOM | 🟠 中 |
+| 性能 | `search-ui.js` | 搜索输入加 150ms 防抖 + `searchRequestId` 丢弃过期响应 | 🟠 中 |
+| 健壮性 | `background.js` | 截图缓存由「超 50 条全清」改为 Map LRU 淘汰 | 低 |
+| 文档 | `options.html` | 快捷键占位文本对齐为 `Option + ~` / `Option + D` | 低 |
+
+验证：`node --check` 四个 JS 文件全通过，manifest JSON 合法，`safeUrl` 7/7 冒烟用例通过，LRU 淘汰顺序正确。无旧代码残留。
+
+## 历史版本：v1.1
+
+Manifest V3，`default_locale: en`，支持 Chrome / Edge。
+
+### 功能清单
+
+| 模块 | 能力 |
+|---|---|
+| 快速切换 | 快捷键唤出当前窗口标签页浮层，带缩略图/大 favicon + 标题栏；方向键选择，松开修饰键或 Enter 切换，Esc 取消 |
+| 全能搜索 | 快捷键唤出搜索面板，聚合标签页、书签、历史记录，本地匹配；URL 去重，各源最多 5 条 |
+| 联网兜底 | 无本地结果时走可配置搜索引擎，`%s` 为关键词占位符，默认 Google；输入 URL 可直接打开 |
+| 键盘导航 | 两套 UI 均支持方向键 + Enter + Esc |
+| 自定义 | 设置页录制两组快捷键、配置搜索引擎；`chrome.storage.sync` 同步，content 页实时响应变更 |
+| 国际化 | `en` / `zh_CN` 两套文案 |
+| 隐私 | 搜索在本地设备完成（联网搜索为显式主动行为） |
+
+### 快捷键（以源码为准）
+
+| 功能 | 默认值 | 配置键 |
+|---|---|---|
+| 唤出标签切换器 | `Command + E` | `shortcut` |
+| 唤出搜索面板 | `Command + D` | `searchShortcut` |
+
+> 快捷键默认值在 v1.1.2 由 `Option + \`` / `Option + D` 改为上表值；`README.md`、`options.html` 同步。
+
+## 改动历史
+
+| 版本 | 日期 | 提交 | 摘要 |
+|---|---|---|---|
+| v1.1 | 2026-01-22 | `3e1c889` | UI Polish：切换器与搜索面板玻璃拟态美化 |
+| v1.0 | 2026-01-22 | `b4269e9` | Initial commit：完整功能基线 |
+
+### v1.1 — UI Polish（`3e1c889`）
+
+仅改样式，无逻辑变更。`search.css` +56/−31，`style.css` +26/−8。
+
+**切换器（`style.css`）**
+- 背景 `#ffffff` → `rgba(255,255,255,0.6)` + `backdrop-filter: blur(25px) saturate(180%)`，玻璃拟态。
+- 阴影由黑描边改为白色内描边 + 半透明白边框；保留 24px 大圆角。
+- 选中项：`#eef2ff` 实底 → `rgba(59,130,246,0.12)` 低饱和蓝；边框/光晕同步降饱和。
+- 缩略图占位背景改为极淡黑透明。
+
+**搜索面板（`search.css`）**
+- 同样改为玻璃背景 + 内描边，圆角 12px → 16px。
+- 输入框：`#f9fafb` → `rgba(0,0,0,0.03)`，聚焦时半透明蓝光晕。
+- 选中项：`#5f9ea0` 实心白字 → 低饱和浅蓝 + 保留原文字色；选中标题加深为 `#1e40af`，URL 变 `#60a5fa`。
+- 操作提示（Switch / Open / Search）默认隐藏，仅 hover 或选中时淡入。
+- 列表 hover / 圆角 / 过渡动画同步柔化。
+
+### v1.0 — Initial commit（`b4269e9`）
+
+一次性提交全部功能骨架：MV3 manifest、后台服务、content script、搜索 UI、设置页、图标、中英本地化。此后仓库无功能提交，只有上述一次 UI 打磨。
+
+## 已知问题与待办
+
+全部安全问题已在 v1.1.1 修复。剩余为平台限制与工程债，非缺陷：
+
+| 项 | 说明 | 状态 |
+|---|---|---|
+| ~~README 快捷键不符~~ | 2026-12-17 已修正；v1.1.2 改为 `Command+E` / `Command+D` | 已解决 |
+| ~~XSS / 隐私外链 / URL 协议 / 权限过度~~ | 2026-12-17 v1.1.1 已修复 | 已解决 |
+| 受限页快捷键 | `chrome://`、Web Store 等不注入 content script，`Cmd+D` 仍为原生书签 | 平台限制 |
+| 截图可见性限制 | 仅能抓当前可见 tab，`chrome://` / 扩展页 / `data:` 受限页回退 favicon | 平台限制 |
+| 缓存随 worker 终止 | MV3 service worker 空闲后终止，截图缓存清空后逐页重抓 | 平台限制 |
+| 无自动化测试 | 依赖手动检查清单（见 AGENTS.md §6） | 工程债 |
+| 开发产物 | 仓库根外层 `.history/`、`.trae/`、`tab-switcher-extension.cpgz` 未纳入版本管理 | 低 |

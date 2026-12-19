@@ -1,19 +1,17 @@
 # AGENTS.md — Tab Switcher & Search 扩展
 
-给后续 AI agent 的项目指引。动代码前先读这份，改完对照末尾检查清单过一遍。
+给后续 AI agent 的项目指引。动代码前先读这份，review 阶段读 `CODING_STANDARDS.md`，改动历史与当前版本见 `CHANGELOG.md` 顶部。改完跑 `node check.mjs`。
 
 ## 1. 项目定位
 
-Chrome / Edge 的 Manifest V3 扩展，键盘驱动的**标签页切换器 + 全能搜索面板**。纯原生 JS，无构建步骤、无依赖、无 npm。搜索在本地完成，只有用户主动触发联网搜索时才发外部请求。
-
-当前版本：**v1.1**（见 manifest.json）。仓库根就是本目录，`main` 分支，远端 `origin/main`。
+Chrome / Edge 的 Manifest V3 扩展，键盘驱动的**标签页切换器 + 全能搜索面板**。纯原生 JS，无构建步骤、无依赖、无 npm。搜索在本地完成，只有用户主动触发联网搜索时才发外部请求。仓库根就是本目录，`main` 分支，远端 `origin/main`。
 
 ## 2. 加载与调试
 
 1. `chrome://extensions` → 打开「开发者模式」→「加载已解压的扩展程序」→ 选本目录。
 2. 改 JS/CSS 后，回到扩展页点该扩展的**重新加载**按钮，再刷新测试页面（content script 不会热更新）。
 3. 后台日志：扩展页点「Service Worker」打开 DevTools；前端日志在普通页面控制台。
-4. 没有自动测试。改动靠手动验证：切换器浮层、搜索面板、设置页三条路径各走一遍。
+4. 改完跑 `node check.mjs`（22 项断言，pre-commit 自动执行）；UI 交互仍需按 §6 手动验证。
 
 ## 3. 文件职责
 
@@ -62,26 +60,16 @@ Chrome / Edge 的 Manifest V3 扩展，键盘驱动的**标签页切换器 + 全
 
 ## 5. 项目约定
 
-- 不加构建工具、框架或第三方依赖，保持即载即用。
-- 所有可见文案走 `chrome.i18n.getMessage()`，`en` 与 `zh_CN` 两个 locale 同步维护；新增文案两处都加。
-- 渲染不可信数据（标题、URL、favicon、历史项）一律用 DOM API（`textContent` / `setAttribute` / `createElementNS`），**禁止拼进 `innerHTML`**；图片 src 走 `safeImageSrc()` 白名单，跳转 URL 走 `safeUrl()` 白名单；`window.open` 带 `noopener,noreferrer`。
-- 搜索输入有 150ms 防抖 + `searchRequestId` 丢弃过期响应；新增异步查询须沿用此模式。
-- 搜索面板 UI 全程不发第三方网络请求：书签/历史左侧 favicon 走 Chrome 内置 `chrome-extension://<id>/_favicon/`（读本地缓存，需 manifest 的 `web_accessible_resources` 暴露 `_favicon/*`），右侧 `source-badge` 为内置 SVG 来源标记，`safeImageSrc()` 放行 `chrome-extension://`；不要引入 favicon 外链服务。
-- 样式改动保持玻璃拟态：`rgba(255,255,255,0.6)` + `backdrop-filter: blur(25px) saturate(180%)` + 白色内描边；选中态用低饱和蓝 `rgba(59,130,246,0.12)`，避免实心高亮。
-- content script 入口（`handleKeydown`、`keyup`、`initOverlay`、`initSearchUI`）先调 `isExtensionAlive()`；扩展重载后旧页面的旧 content script 的 `chrome.*` 会抛 `Extension context invalidated`，静默退出即可。`storage.sync` 读到的 `shortcut`/`searchShortcut` 必须过 `isValidShortcut()`（缺 key/code/modifiers 则回退默认）；`isShortcutMatch` 对 `event.key`/`event.code`/config 字段做字符串类型保护，不得直接 `.toLowerCase()`。
-- 提交信息用英文短句，形如 `UI Polish: ...` / `Fix ...`。
+Review 阶段的规则见 `CODING_STANDARDS.md`（渲染安全、异步数据流、UI 隐私、提交规范）。机械性约束由 `node check.mjs` 自动拦截，pre-commit 会跑。
 
-## 6. 改动后检查清单
+## 6. 改动后检查清单（UI 交互，自动断言之外）
 
 1. 切换器：快捷键唤出 → 方向键选 → 松开修饰键切 tab，`Escape` 取消。
 2. 搜索：空查询列出 tab；输入后按标签/书签/ history/联网分组出现；方向键 + Enter 执行。
 3. 设置页：录制快捷键 → 保存 → 重开页面确认生效；搜索引擎 `%s` 占位符可用。
-4. 中英两语言切换后文案不缺失。
-5. `manifest.json` 权限未膨胀；新增 API 有对应 permission。
 
 ## 7. 已知限制（非缺陷）
 
 - `captureVisibleTab` 只能截当前可见标签页；`chrome://`、扩展页、`data:` 等受限页抛错后回退 favicon 大图，属预期行为。
 - `Command + D` 需用户一次性在 `chrome://extensions/shortcuts` 手动绑定 `Open the search panel` = ⌘D（Chrome 平台限制，扩展无法自动绑定，也无法从代码设置）；未绑定时 `Cmd+D` 仍是浏览器书签。
-- MV3 service worker 会在空闲后终止，截图缓存随之清空；重新激活后逐页重抓。此为平台限制，非内存泄漏。
-- 无自动化测试，改动靠 §6 清单手动验证。
+- 书签结果 URL 命中已打开 tab 时走 `SWITCH_OR_OPEN_URL` 直接切换；匹配基于规范化 URL（去 hash/尾斜杠/大小写），query 不同不误切。
