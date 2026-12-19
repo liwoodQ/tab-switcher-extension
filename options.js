@@ -134,6 +134,13 @@ document.addEventListener('keydown', (e) => {
 
   newShortcut.display = formatShortcut(newShortcut)
 
+  // 与另一组快捷键冲突：保留录制态让用户继续按，不写状态、不结束录制
+  const other = recordingTarget === 'tab' ? shortcuts.search : shortcuts.tab
+  if (Shared.shortcutsEqual(newShortcut, other)) {
+    display.textContent = chrome.i18n.getMessage('shortcutConflict')
+    return
+  }
+
   // 更新暂存状态
   shortcuts[recordingTarget] = newShortcut
   updateDisplay()
@@ -210,6 +217,12 @@ function showStatus(text, isError) {
  * 保存设置
  */
 saveBtn.addEventListener('click', () => {
+  // 保存前再守一层：两组快捷键必须互不冲突（录制阶段只挡当前这次）
+  if (Shared.shortcutsEqual(shortcuts.tab, shortcuts.search)) {
+    showStatus(chrome.i18n.getMessage('shortcutConflict'), true)
+    return
+  }
+
   const engineUrl = searchEngineUrlInput.value.trim()
 
   if (!isValidEngineUrl(engineUrl)) {

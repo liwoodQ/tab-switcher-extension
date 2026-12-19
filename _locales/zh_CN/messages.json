@@ -67,5 +67,20 @@
   },
   "saved": {
     "message": "保存成功！"
+  },
+  "favoriteToggle": {
+    "message": "固定标签页"
+  },
+  "switcherFilterPlaceholder": {
+    "message": "筛选标签页…"
+  },
+  "switcherNoMatch": {
+    "message": "没有匹配的标签页"
+  },
+  "searchAgain": {
+    "message": "再次搜索"
+  },
+  "shortcutConflict": {
+    "message": "快捷键已被使用"
   }
 }

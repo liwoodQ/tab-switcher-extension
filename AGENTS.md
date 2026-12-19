@@ -39,12 +39,13 @@ Chrome / Edge 的 Manifest V3 扩展，键盘驱动的**标签页切换器 + 全
   | `SEARCH` | `{tabs, bookmarks, history}` 各最多 5 条 | 综合搜索，URL 去重；tab 匹配含锁定书签名，tab 附带 `bookmarkTitle` |
   | `SWITCH_TAB` | `{success}`（真实反映切换结果，依据 `chrome.tabs.update` 的 `lastError`） | 切 tab，跨窗口时聚焦窗口（走 `activateTab()`，无效 tabId 返回 `false`） |
   | `SWITCH_OR_OPEN_URL` | `{switched, opened}` | 书签与历史记录结果共用：按 `normalizeUrlForMatch()` 匹配已打开 tab，命中则切换，否则新建；用户手输 url 项仍走 `window.open` |
+  | `TOGGLE_FAVORITE` | `{favoriteUrls, isFavorite}` | 固定/取消固定切换器里的 tab：后台按 `normalizeUrlForMatch()` 增删 `favoriteTabUrls`，最近固定排前、上限 10；关闭 tab 不清理 |
   | `OPEN_URL` | `{success}` | `chrome.tabs.create` 打开内置/自定义协议地址（`chrome://`、`edge://`、`quark://`、`about:` 等） |
 
   反向消息（background → content）：`TOGGLE_SEARCH`，由 `chrome.commands` 的 `open-search` 命令触发（background 用 `chrome.tabs.sendMessage` 发给当前 tab），content 收到后调用 `tryToggleSearch()`（去重守卫已上移到该入口）。
 
   新增 action 时两处都要改：`background.js` 的 `onMessage` 与调用方。异步响应必须 `return true`。
-- **存储键**（`chrome.storage.sync`）：`shortcut`（切换器）、`searchShortcut`（搜索面板）、`searchEngineUrl`（默认 `https://www.google.com/search?q=%s`）。content 页监听 `storage.onChanged` 实时更新。
+- **存储键**：`chrome.storage.sync`：`shortcut`（切换器）、`searchShortcut`（搜索面板）、`searchEngineUrl`（默认 `https://www.google.com/search?q=%s`）、`favoriteTabUrls`（固定 tab 的规范化 URL，最多 10，缺失回 `[]`）；`chrome.storage.session`：`recentSearchTerms`（最近搜索词，最多 10，浏览器关闭清空）。content 页监听 `storage.onChanged` 实时更新快捷键。
 - **快捷键默认值（平台自适应）**：macOS 为 `Command + E` 切换、`Command + D` 搜索；Windows/Linux 为 `Alt + E` 切换、`Alt + D` 搜索。检测用 `navigator.platform`/`userAgent`（`IS_MAC`）。唯一定义处是 `shared.js` 的 `IS_MAC` / `DEFAULT_*` / `LEGACY_*`；`content.js`、`options.js`、`search-ui.js` 都引用 `Shared.*`，`README.md` 文案与之保持一致。
   - Windows 上 `metaKey` 是 Win 键：`Win+E` 被资源管理器占用、网页收不到，故改用 `altKey`。旧 Command 默认值（`LEGACY_*_SHORTCUTS`）视为未自定义，自动迁移到平台默认；用户自定义值不受影响。
   - `options.js` 的 `formatShortcut()` 也按平台显示修饰键名（macOS: Command/Option，其他: Win/Alt）。
@@ -77,3 +78,4 @@ Review 阶段的规则见 `CODING_STANDARDS.md`（渲染安全、异步数据流
 - `captureVisibleTab` 只能截当前可见标签页；`chrome://`、扩展页、`data:` 等受限页抛错后回退 favicon 大图，属预期行为。
 - `Command + D` 需用户一次性在 `chrome://extensions/shortcuts` 手动绑定 `Open the search panel` = ⌘D（Chrome 平台限制，扩展无法自动绑定，也无法从代码设置）；未绑定时 `Cmd+D` 仍是浏览器书签。
 - 书签结果 URL 命中已打开 tab 时走 `SWITCH_OR_OPEN_URL` 直接切换；匹配基于规范化 URL（去 hash/尾斜杠/大小写），query 不同不误切。
+- 只能固定切换器里出现的 tab；**搜索结果里的 tab 不支持固定**（固定入口只在切换器卡片上）。固定按 URL 语义保存，关闭再打开仍保持固定。

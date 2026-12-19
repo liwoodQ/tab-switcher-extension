@@ -67,5 +67,20 @@
   },
   "saved": {
     "message": "Saved successfully!"
+  },
+  "favoriteToggle": {
+    "message": "Pin tab"
+  },
+  "switcherFilterPlaceholder": {
+    "message": "Filter tabs..."
+  },
+  "switcherNoMatch": {
+    "message": "No matching tabs"
+  },
+  "searchAgain": {
+    "message": "Search again"
+  },
+  "shortcutConflict": {
+    "message": "Shortcut already in use"
   }
 }

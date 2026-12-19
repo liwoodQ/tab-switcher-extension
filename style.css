@@ -36,6 +36,25 @@
   display: none;
 }
 
+/* 即时过滤框 */
+#switcher-filter {
+  width: 100%;
+  box-sizing: border-box;
+  margin-bottom: 12px;
+  padding: 10px 14px;
+  font-size: 14px;
+  color: #1f2937;
+  background: rgba(255, 255, 255, 0.5);
+  border: 1px solid rgba(0, 0, 0, 0.06);
+  border-radius: 12px;
+  outline: none;
+}
+
+#switcher-filter:focus {
+  background: #ffffff;
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.35);
+}
+
 /* 列表区域 */
 #switcher-list {
   display: flex;
@@ -156,4 +175,29 @@
 .tab-item.selected .tab-title {
   color: #1e40af; /* 深蓝色文本 */
   font-weight: 600;
+}
+
+/* 固定星标：点击只切固定状态，阻止冒泡 */
+.fav-pin {
+  flex-shrink: 0;
+  padding: 0 2px;
+  font-size: 14px;
+  line-height: 1;
+  color: #9ca3af;
+  opacity: 0.45;
+  cursor: pointer;
+  user-select: none;
+}
+
+.fav-pin.is-favorite {
+  color: #f59e0b;
+  opacity: 1;
+}
+
+/* 过滤无结果 */
+.tab-empty {
+  padding: 24px 16px;
+  font-size: 14px;
+  color: #6b7280;
+  text-align: center;
 }

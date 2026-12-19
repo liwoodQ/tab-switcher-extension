@@ -5,7 +5,9 @@
 
 // 状态变量
 let isOverlayVisible = false
-let tabsList = []
+let tabsList = [] // 当前渲染的子集（过滤结果）
+let allTabs = [] // GET_TABS 原始数据，过滤时不再重新请求
+let filterQuery = ''
 let selectedIndex = 0
 let overlayElement = null
 let shadowRoot = null
@@ -65,11 +67,20 @@ function initOverlay() {
   titleArea.id = 'switcher-title'
   titleArea.textContent = 'Quick Tab Switcher'
 
+  // 即时过滤框
+  const filterInput = document.createElement('input')
+  filterInput.id = 'switcher-filter'
+  filterInput.type = 'text'
+  filterInput.autocomplete = 'off'
+  filterInput.placeholder = chrome.i18n.getMessage('switcherFilterPlaceholder')
+  filterInput.addEventListener('input', () => applyFilter(filterInput.value))
+
   // 列表区域
   const listArea = document.createElement('div')
   listArea.id = 'switcher-list'
 
   container.appendChild(titleArea)
+  container.appendChild(filterInput)
   container.appendChild(listArea)
   shadowRoot.appendChild(container)
 
@@ -89,7 +100,11 @@ function showSwitcher() {
     if (chrome.runtime.lastError) return
     if (!response || !Array.isArray(response.tabs) || response.tabs.length === 0) return
 
-    tabsList = response.tabs
+    allTabs = response.tabs
+    tabsList = allTabs.slice()
+    filterQuery = ''
+    const filterInput = shadowRoot.getElementById('switcher-filter')
+    if (filterInput) filterInput.value = ''
     // 找到当前激活的标签页索引
     const activeTab = tabsList.find((t) => t.active)
     // 默认选中下一个，如果当前是最后一个则选中第一个
@@ -99,6 +114,8 @@ function showSwitcher() {
 
     const container = shadowRoot.getElementById('switcher-container')
     container.classList.remove('hidden')
+    // 容器显示后再聚焦，display:none 状态下 focus() 不会生效
+    if (filterInput) filterInput.focus()
     isOverlayVisible = true
   })
 }
@@ -148,6 +165,14 @@ function renderTabs() {
   const listArea = shadowRoot.getElementById('switcher-list')
   listArea.innerHTML = ''
 
+  if (tabsList.length === 0) {
+    const empty = document.createElement('div')
+    empty.className = 'tab-empty'
+    empty.textContent = chrome.i18n.getMessage('switcherNoMatch')
+    listArea.appendChild(empty)
+    return
+  }
+
   tabsList.forEach((tab, index) => {
     const item = document.createElement('div')
     item.className = 'tab-item'
@@ -194,8 +219,24 @@ function renderTabs() {
     title.className = 'tab-title'
     title.textContent = tab.bookmarkTitle || tab.title
 
+    // 固定星标：点击只切固定状态，不能冒泡触发卡片切换
+    const pin = document.createElement('span')
+    pin.className = 'fav-pin'
+    pin.textContent = '★'
+    pin.title = chrome.i18n.getMessage('favoriteToggle')
+    pin.classList.toggle('is-favorite', !!tab.favorite)
+    pin.addEventListener('click', (event) => {
+      if (event && typeof event.stopPropagation === 'function') event.stopPropagation()
+      chrome.runtime.sendMessage({action: 'TOGGLE_FAVORITE', url: tab.url}, (response) => {
+        if (!response || typeof response.isFavorite !== 'boolean') return
+        tab.favorite = response.isFavorite
+        pin.classList.toggle('is-favorite', tab.favorite)
+      })
+    })
+
     infoContainer.appendChild(favicon)
     infoContainer.appendChild(title)
+    infoContainer.appendChild(pin)
 
     item.appendChild(imgContainer)
     item.appendChild(infoContainer)
@@ -203,6 +244,29 @@ function renderTabs() {
   })
 
   updateSelection()
+}
+
+/** 选中项越界时收敛到合法范围（过滤后列表可能变短） */
+function clampSelection() {
+  if (tabsList.length === 0) {
+    selectedIndex = 0
+    return
+  }
+  selectedIndex = Math.max(0, Math.min(selectedIndex, tabsList.length - 1))
+}
+
+/** 按标题（书签名优先）或 URL 过滤已加载的标签页；5 条数据同步过滤，无需防抖 */
+function applyFilter(raw) {
+  filterQuery = String(raw || '').trim().toLowerCase()
+  tabsList = filterQuery
+    ? allTabs.filter((tab) => {
+        const title = String(tab.bookmarkTitle || tab.title || '').toLowerCase()
+        const url = String(tab.url || '').toLowerCase()
+        return title.includes(filterQuery) || url.includes(filterQuery)
+      })
+    : allTabs.slice()
+  clampSelection()
+  renderTabs()
 }
 
 /**
@@ -334,7 +398,13 @@ function handleKeydown(event) {
       hideSwitcherAndSwitch()
     } else if (event.key === 'Escape') {
       event.preventDefault()
-      hideSwitcherOnly()
+      if (filterQuery) {
+        const input = shadowRoot.getElementById('switcher-filter')
+        if (input) input.value = ''
+        applyFilter('')
+      } else {
+        hideSwitcherOnly()
+      }
     }
   }
 }
@@ -344,6 +414,8 @@ document.addEventListener('keydown', handleKeydown, true)
 document.addEventListener('keyup', (event) => {
   if (!isExtensionAlive()) return
   if (isOverlayVisible) {
+    // 已在输入过滤词：松开修饰键不能立刻切走，否则刚打开就误切
+    if (filterQuery) return
     // 检查是否释放了必要的修饰键 (仅针对标签页切换)
     // 如果配置中包含某个修饰键，且该修饰键被释放，则触发切换
     const modifierKeys = {

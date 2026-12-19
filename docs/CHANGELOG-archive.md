@@ -1,6 +1,14 @@
 # 变更记录归档 — Tab Switcher & Search
 
-> v1.1.16 及更早版本。当前版本见仓库根 `CHANGELOG.md`。
+> v1.1.17 及更早版本。当前版本见仓库根 `CHANGELOG.md`。
+
+## 历史版本：v1.1.17（已打开标签页按锁定书签名匹配与显示，2026-12-19）
+
+- 原因：切换器对命中书签的标签页显示锁定的书签名，但搜索框的 `SEARCH` 只按 `tab.title`/`tab.url` 匹配，用书签名搜不到已打开的标签页，且搜到后显示页面标题，心智割裂。
+- 方案：
+  - `background.js`：`SEARCH` 的 `Promise.all` 加入 `getPinnedBookmarkTitles()`，tab 匹配条件增加"锁定书签名命中"，返回时给 tab 附带 `bookmarkTitle`。
+  - `search-ui.js`：tab 结果标题（搜索结果与初始列表两处）改为 `tab.bookmarkTitle || tab.title`，与切换器一致。
+- 验证：4 个 JS `node --check` 通过；匹配冒烟 5/5（书签名"电子书"命中页面标题不相干的已打开 tab）。
 
 ## 历史版本：v1.1.16（书签结果命中已打开标签页时直接切换，2026-12-19）
 

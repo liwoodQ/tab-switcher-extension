@@ -6,6 +6,10 @@
 // 搜索引擎缺省模板：旧数据缺 %s 时回退到这里，避免搜索入口彻底失效
 const DEFAULT_SEARCH_ENGINE_URL = 'https://www.google.com/search?q=%s'
 
+// 最近搜索词：storage.session，浏览器关闭自动清空；最新在前，上限 10
+const RECENT_SEARCH_KEY = 'recentSearchTerms'
+const RECENT_SEARCH_MAX = 10
+
 // 常用浏览器内置页面（chrome:// 地址；分支浏览器直开失败时由 aliasInternalUrl 按前缀重试）
 const INTERNAL_PAGES = [
   {url: 'chrome://extensions', zh: '扩展程序', en: 'Extensions', keywords: ['extensions', 'ext', '扩展', '扩展程序', '插件']},
@@ -171,22 +175,52 @@ class SearchUI {
   }
 
   async loadInitialData() {
-    // 获取当前标签页；递增请求号，使在途的旧 SEARCH 响应失效
+    // 递增请求号，使在途的旧 SEARCH / 最近词响应失效
     const requestId = ++this.searchRequestId
-    chrome.runtime.sendMessage({action: 'GET_ALL_TABS'}, (response) => {
-      if (requestId !== this.searchRequestId || !response) return
-      if (response.tabs) {
-        this.renderList(
-          response.tabs.map((tab) => ({
-            type: 'tab',
-            id: tab.id,
-            title: tab.bookmarkTitle || tab.title,
-            url: tab.url,
-            favIconUrl: tab.favIconUrl,
-          })),
-        )
-      }
-    })
+    const [tabResponse, sessionResponse] = await Promise.all([
+      new Promise((resolve) => chrome.runtime.sendMessage({action: 'GET_ALL_TABS'}, resolve)),
+      chrome.storage.session.get(RECENT_SEARCH_KEY).catch(() => ({})),
+    ])
+    if (requestId !== this.searchRequestId || !tabResponse) return
+    const stored = (sessionResponse && sessionResponse[RECENT_SEARCH_KEY]) || []
+    const recent = Array.isArray(stored) ? stored : []
+    const tabs = Array.isArray(tabResponse.tabs) ? tabResponse.tabs : []
+    this.renderList([
+      ...recent
+        .filter((term) => typeof term === 'string' && term.trim())
+        .map((term) => ({
+          type: 'recent-term',
+          title: term,
+          url: term,
+          favIconUrl: this.getHistoryIcon(),
+        })),
+      ...tabs.map((tab) => ({
+        type: 'tab',
+        id: tab.id,
+        title: tab.bookmarkTitle || tab.title,
+        url: tab.url,
+        favIconUrl: tab.favIconUrl,
+      })),
+    ])
+  }
+
+  /** 用户真正提交网页搜索时写入最近词：trim、忽略大小写去重、最新在前、上限 10 */
+  async saveRecentSearch(term) {
+    if (typeof term !== 'string') return
+    const value = term.trim()
+    if (!value) return
+    try {
+      const r = (await chrome.storage.session.get(RECENT_SEARCH_KEY)) || {}
+      const prev = Array.isArray(r[RECENT_SEARCH_KEY]) ? r[RECENT_SEARCH_KEY] : []
+      const lower = value.toLowerCase()
+      const next = [
+        value,
+        ...prev.filter((t) => typeof t === 'string' && t.trim() && t.trim().toLowerCase() !== lower),
+      ].slice(0, RECENT_SEARCH_MAX)
+      await chrome.storage.session.set({[RECENT_SEARCH_KEY]: next})
+    } catch {
+      // session 不可用时静默降级，不影响搜索本身
+    }
   }
 
   async handleSearch(query) {
@@ -330,6 +364,7 @@ class SearchUI {
       if (
         item.type !== 'tab' &&
         item.type !== 'search-engine' &&
+        item.type !== 'recent-term' &&
         (item.type !== 'internal-url' || item.title !== item.url)
       ) {
         const urlEl = document.createElement('div')
@@ -341,7 +376,9 @@ class SearchUI {
       const action = document.createElement('div')
       action.className = 'search-item-action'
       const actionText = document.createElement('span')
-      if (item.type === 'search-engine') {
+      if (item.type === 'recent-term') {
+        actionText.textContent = chrome.i18n.getMessage('searchAgain')
+      } else if (item.type === 'search-engine') {
         actionText.textContent = chrome.i18n.getMessage('searchWeb')
       } else if (
         item.type === 'bookmark' ||
@@ -430,8 +467,17 @@ class SearchUI {
           ? configured
           : DEFAULT_SEARCH_ENGINE_URL
         const target = this.safeUrl(engineUrl.replace('%s', encodeURIComponent(item.url)))
-        if (target) window.open(target, '_blank', 'noopener,noreferrer')
+        if (target) {
+          this.saveRecentSearch(item.url)
+          window.open(target, '_blank', 'noopener,noreferrer')
+        }
       })
+    } else if (item.type === 'recent-term') {
+      // 回填搜索词并重新检索；term 是文本，不能走 safeUrl，也不能关掉面板
+      this.input.value = item.title
+      this.input.focus()
+      this.handleSearch(item.title)
+      return
     }
 
     this.hide()

@@ -22,6 +22,15 @@ const safeOk = (name, fn) => {
     ok(name, false, e.message)
   }
 }
+const safeOkAsync = async (name, fn) => {
+  try {
+    const r = await fn()
+    if (Array.isArray(r)) ok(name, r[0], r[1] || '')
+    else ok(name, !!r)
+  } catch (e) {
+    ok(name, false, e.message)
+  }
+}
 // 主沙箱可观测的浏览器调用（批次 A 行为断言用）
 const sentMessages = []
 const openCalls = []
@@ -361,7 +370,10 @@ const findEl = (root, sel) => {
 const makeEl = (tag = 'div') => {
   const classes = new Set()
   const el = {
-    tagName: tag.toUpperCase(), id: '', className: '', innerHTML: '',
+    tagName: tag.toUpperCase(), id: '', className: '',
+    // 真实 DOM 的 innerHTML='' 会清空子节点，stub 同步该行为
+    get innerHTML() { return this._html || '' },
+    set innerHTML(v) { this._html = String(v); if (!this._html) this.children.length = 0 },
     style: {}, textContent: '', value: '', placeholder: '',
     listeners: {}, children: [],
     classList: {
@@ -393,7 +405,7 @@ const keyEvent = (key, extra = {}) => Object.assign({
 }, extra)
 
 /** 加载 content.js（可选一并加载 search-ui.js），提供可观测的 chrome / DOM 桩 */
-const contentHarness = ({tabs = [], lastError, loadSearchUI = false, switchOk = true} = {}) => {
+const contentHarness = ({tabs = [], lastError, loadSearchUI = false, switchOk = true, favorites = []} = {}) => {
   const sent = []
   const windowListeners = {}
   let onMessage = null
@@ -412,6 +424,13 @@ const contentHarness = ({tabs = [], lastError, loadSearchUI = false, switchOk = 
         cb({tabs: []})
       } else if (msg.action === 'SWITCH_TAB') {
         cb({success: switchOk})
+      } else if (msg.action === 'TOGGLE_FAVORITE') {
+        const url = typeof msg.url === 'string' ? msg.url : ''
+        const idx = favorites.indexOf(url)
+        const isFavorite = idx < 0
+        if (isFavorite) favorites.unshift(url)
+        else favorites.splice(idx, 1)
+        cb({favoriteUrls: favorites.slice(), isFavorite})
       }
     },
   }
@@ -447,12 +466,12 @@ const contentHarness = ({tabs = [], lastError, loadSearchUI = false, switchOk = 
   }
   vm.runInContext(SRC_CONTENT, c, {filename: 'content.js(test)'})
   return {
-    sent,
+    sent, favorites,
     run: (expr) => vm.runInContext(expr, c),
     container: () => vm.runInContext('overlayElement.shadowRoot.getElementById("switcher-container")', c),
     fireRuntime: (req) => onMessage && onMessage(req, {}, () => {}),
     fireWindow: (type) => (windowListeners[type] || []).forEach((fn) => fn()),
-    fireDocument: (type) => (documentMock.listeners[type] || []).forEach((fn) => fn()),
+    fireDocument: (type, ev) => (documentMock.listeners[type] || []).forEach((fn) => fn(ev)),
     setHidden: (v) => { documentMock.hidden = !!v },
   }
 }
@@ -648,6 +667,7 @@ const optionsHarness = () => {
   const en = JSON.parse(fs.readFileSync(path.join(ROOT, '_locales/en/messages.json'), 'utf8'))
   const setCalls = []
   const timers = []
+  const documentListeners = {}
   const els = {}
   const mk = (id) => {
     const classes = new Set()
@@ -679,7 +699,7 @@ const optionsHarness = () => {
     querySelectorAll: () => [],
     createElement: (tag) => mk(`created-${tag}`),
     createTextNode: (text) => ({nodeType: 3, textContent: String(text)}),
-    addEventListener() {}, title: '',
+    addEventListener(type, fn) { (documentListeners[type] ||= []).push(fn) }, title: '',
   }
   const chromeMock = {
     i18n: {getMessage: (k) => (en[k] && en[k].message) || '', getUILanguage: () => 'en'},
@@ -699,6 +719,7 @@ const optionsHarness = () => {
     els, setCalls, timers, en,
     run: (expr) => vm.runInContext(expr, c),
     clickSave: () => els.save.listeners.click[0](),
+    fireDocument: (type, ev) => (documentListeners[type] || []).forEach((fn) => fn(ev)),
   }
 }
 
@@ -799,7 +820,7 @@ safeOk('FUNC-06: 搜索引擎旧数据缺 %s 时回退默认 URL', () => {
   openCalls.length = 0
   const self = {
     items: [{type: 'search-engine', url: 'hi'}], selectedIndex: 0,
-    safeUrl: SearchUI.prototype.safeUrl, hide() {},
+    safeUrl: SearchUI.prototype.safeUrl, hide() {}, saveRecentSearch() {},
   }
   try {
     storageReply = {searchEngineUrl: 'https://old.example/?q=abc'}
@@ -845,19 +866,26 @@ safeOk('FUNC-08: event.repeat 不触发切换/搜索', () => {
 })
 
 /** search-ui.js 沙箱：可观测遮罩点击与扩展失效守卫 */
-const searchUIHarness = ({alive = 'yes'} = {}) => {
+const searchUIHarness = ({alive = 'yes', tabs = [], recentTerms = []} = {}) => {
   const root = makeEl('div')
   const sent = []
   const opens = []
+  const sessionStore = {recentSearchTerms: recentTerms.slice()}
   const chromeMock = {
     id: 'fake',
     runtime: {
       getURL: (p) => `chrome-extension://fake/${p}`,
-      sendMessage: (msg, cb) => { sent.push(msg); if (cb) cb({tabs: []}) },
+      sendMessage: (msg, cb) => { sent.push(msg); if (cb) cb({tabs: tabs.slice()}) },
       onMessage: {addListener() {}},
     },
     i18n: {getMessage: (k) => k, getUILanguage: () => 'en'},
-    storage: {sync: {get: (_k, cb) => cb && cb({})}},
+    storage: {
+      sync: {get: (_k, cb) => cb && cb({})},
+      session: {
+        get: (key) => Promise.resolve({[key]: sessionStore[key]}),
+        set: (obj) => { Object.assign(sessionStore, obj); return Promise.resolve() },
+      },
+    },
   }
   const c = vm.createContext({
     chrome: chromeMock,
@@ -878,7 +906,7 @@ const searchUIHarness = ({alive = 'yes'} = {}) => {
   vm.runInContext(SRC_SEARCH_UI, c, {filename: 'search-ui.js(test)'})
   const ui = vm.runInContext('new SearchUI(document.body)', c)
   return {
-    root, ui, sent, opens,
+    root, ui, sent, opens, sessionStore,
     backdrop: () => root.children.find((el) => el.id === 'search-backdrop'),
     setAlive: (v) => vm.runInContext(`aliveFlag = ${!!v}`, c),
   }
@@ -922,6 +950,249 @@ safeOk('UX-05: blur/visibilitychange 关闭两套 UI 且不切 tab', () => {
   h.fireDocument('visibilitychange')
   const afterVis = h.run('isOverlayVisible') === false && !h.sent.some((m) => m.action === 'SWITCH_TAB')
   return [afterBlur && afterVis, `blur=${afterBlur} vis=${afterVis}`]
+})
+
+// ---- 10c. 批次 B 新功能断言（NEW-01 / NEW-02 / NEW-03 / NEW-04）----
+const SRC_STYLE = fs.readFileSync(path.join(ROOT, 'style.css'), 'utf8')
+const SRC_AGENTS = fs.readFileSync(path.join(ROOT, 'AGENTS.md'), 'utf8')
+{
+  const en = JSON.parse(fs.readFileSync(path.join(ROOT, '_locales/en/messages.json'), 'utf8'))
+  const zh = JSON.parse(fs.readFileSync(path.join(ROOT, '_locales/zh_CN/messages.json'), 'utf8'))
+  const newKeys = ['favoriteToggle', 'switcherFilterPlaceholder', 'switcherNoMatch', 'searchAgain', 'shortcutConflict']
+  ok('批次B: 五个新 i18n 键 en/zh 双写且 en 无 CJK',
+    newKeys.every((k) => !!en[k]?.message && !!zh[k]?.message && !/[\u4e00-\u9fff]/.test(en[k].message)))
+  ok('批次B: AGENTS.md 记录 TOGGLE_FAVORITE 与搜索结果不可固定的限制',
+    SRC_AGENTS.includes('TOGGLE_FAVORITE') &&
+    /搜索结果[\s\S]{0,80}固定/.test(SRC_AGENTS))
+  safeOk('NEW-02: style.css 含过滤框/固定星标/空结果样式', () =>
+    SRC_STYLE.includes('#switcher-filter') && SRC_STYLE.includes('.fav-pin') && SRC_STYLE.includes('.tab-empty'))
+}
+
+/** background.js 沙箱：可注入 favorites、可模拟 sync.get 无返回值的旧夹具 */
+const backgroundHarness = ({tabs = [], favorites = [], brokenSyncGet = false} = {}) => {
+  let onMessage = null
+  const store = {favoriteTabUrls: favorites.slice()}
+  const cch = {
+    lastError: undefined,
+    onMessage: {addListener(fn) { onMessage = fn }},
+    onCommand: {addListener() {}}, sendMessage() {}, getURL: (p) => p,
+  }
+  const cm = {
+    runtime: cch,
+    commands: {onCommand: {addListener() {}}},
+    storage: {
+      sync: {
+        get: (key, cb) => {
+          if (brokenSyncGet) return undefined
+          const value = typeof key === 'string' ? {[key]: store[key]} : {...store}
+          if (cb) cb(value)
+          return Promise.resolve(value)
+        },
+        set: (obj, cb) => { Object.assign(store, obj); if (cb) cb(); return Promise.resolve() },
+      },
+      session: {get: () => Promise.resolve({}), set: () => Promise.resolve()},
+      onChanged: {addListener() {}},
+    },
+    tabs: {
+      onUpdated: {addListener() {}}, onActivated: {addListener() {}}, onRemoved: {addListener() {}},
+      query: (_q, cb) => {
+        const list = tabs.map((t) => ({...t}))
+        if (cb) cb(list)
+        return Promise.resolve(list)
+      },
+      update: (tabId, _opts, cb) => cb && cb({id: tabId}),
+      get: (tabId, cb) => cb({id: tabId, windowId: 1}),
+    },
+    windows: {WINDOW_ID_CURRENT: 1, update() {}},
+    bookmarks: {getTree: (cb) => cb([]), search: () => Promise.resolve([])},
+    history: {search: () => Promise.resolve([])},
+    i18n: {getMessage: (k) => k},
+  }
+  const c = vm.createContext({
+    chrome: cm, console, navigator: {platform: 'Win32'},
+    URL, Map, Set, Promise, Object, Array, JSON, String, Number, Date, Math, RegExp, Error, setTimeout,
+  })
+  vm.runInContext(SRC_BACKGROUND, c, {filename: 'background.js(test)'})
+  return {
+    store,
+    ask: (request) => new Promise((resolve) => {
+      // 未实现的 action 不回包时也要收敛，避免红阶段 top-level await 挂住
+      const timer = setTimeout(() => resolve(undefined), 50)
+      onMessage(request, {}, (r) => { clearTimeout(timer); resolve(r) })
+    }),
+  }
+}
+
+const sampleTabs = [
+  {id: 1, title: 'Alpha', url: 'https://a.com', active: true, lastAccessed: 300},
+  {id: 2, title: 'Beta', url: 'https://b.com', lastAccessed: 200},
+  {id: 3, title: 'Gamma', url: 'https://g.com', lastAccessed: 100},
+]
+
+await safeOkAsync('NEW-03: GET_TABS 固定项优先且带 favorite 标记', async () => {
+  const bg = backgroundHarness({tabs: sampleTabs, favorites: ['https://b.com/']})
+  const r = await bg.ask({action: 'GET_TABS'})
+  const order = r.tabs.map((t) => t.id).join(',')
+  return [
+    order === '2,1,3' && r.tabs.every((t) => typeof t.favorite === 'boolean') &&
+    r.tabs[0].favorite === true && r.tabs[1].favorite === false,
+    `order=${order}`,
+  ]
+})
+
+await safeOkAsync('NEW-03: TOGGLE_FAVORITE 增删与归一化去重', async () => {
+  const bg = backgroundHarness({tabs: sampleTabs})
+  const added = await bg.ask({action: 'TOGGLE_FAVORITE', url: 'https://a.com'})
+  const removed = await bg.ask({action: 'TOGGLE_FAVORITE', url: 'https://a.com/'})
+  return [
+    added.isFavorite === true && added.favoriteUrls.join(',') === 'https://a.com/' &&
+    removed.isFavorite === false && removed.favoriteUrls.length === 0 &&
+    bg.store.favoriteTabUrls.length === 0,
+    `${JSON.stringify(added)} ${JSON.stringify(removed)}`,
+  ]
+})
+
+await safeOkAsync('NEW-03: sync.get 无返回值时 GET_TABS 仍正常（旧夹具防御）', async () => {
+  const bg = backgroundHarness({tabs: sampleTabs, brokenSyncGet: true})
+  const r = await bg.ask({action: 'GET_TABS'})
+  return [r.tabs.length === 3 && r.tabs.every((t) => t.favorite === false), `n=${r.tabs?.length}`]
+})
+
+safeOk('NEW-03: 固定星标点击阻止冒泡且不切 tab', () => {
+  const h = contentHarness({tabs: [{id: 1, title: 'A', url: 'https://a.com', favorite: false}]})
+  h.run('initOverlay()')
+  h.run('showSwitcher()')
+  const pin = h.run('overlayElement.shadowRoot.getElementById("switcher-list").children[0].querySelector(".fav-pin")')
+  if (!pin) return [false, '未找到 .fav-pin']
+  let stopped = false
+  pin.listeners.click[0]({stopPropagation() { stopped = true }})
+  const msg = h.sent.find((m) => m.action === 'TOGGLE_FAVORITE')
+  return [
+    stopped && !!msg && msg.url === 'https://a.com' && h.run('isOverlayVisible') === true &&
+    h.run('tabsList[0].favorite') === true,
+    `stopped=${stopped} msg=${JSON.stringify(msg)}`,
+  ]
+})
+
+safeOk('NEW-02: 过滤框存在且 applyFilter 同时更新 tabsList 与 DOM', () => {
+  const h = contentHarness({tabs: sampleTabs})
+  h.run('initOverlay()')
+  h.run('showSwitcher()')
+  const input = h.run('overlayElement.shadowRoot.getElementById("switcher-filter")')
+  h.run('applyFilter')('beta')
+  const titles = h.run('tabsList.map(t => t.title)').join(',')
+  const cards = h.run('overlayElement.shadowRoot.getElementById("switcher-list").children.length')
+  return [
+    !!input && h.run('filterQuery') === 'beta' && titles === 'Beta' && cards === 1,
+    `titles=${titles} cards=${cards}`,
+  ]
+})
+
+safeOk('NEW-02: 过滤后 Enter/点击切正确 tab，空结果不发消息', () => {
+  const h = contentHarness({tabs: sampleTabs})
+  h.run('initOverlay()')
+  h.run('showSwitcher()')
+  h.run('applyFilter')('gamma')
+  h.run('handleKeydown')(keyEvent('Enter'))
+  const switched = h.sent.some((m) => m.action === 'SWITCH_TAB' && m.tabId === 3)
+  h.sent.length = 0
+  h.run('applyFilter')('zzz')
+  const empty = h.run('overlayElement.shadowRoot.getElementById("switcher-list").children[0]')
+  h.run('handleKeydown')(keyEvent('Enter'))
+  return [
+    switched && empty.className === 'tab-empty' && !h.sent.some((m) => m.action === 'SWITCH_TAB'),
+    `switched=${switched} empty=${empty.className}`,
+  ]
+})
+
+safeOk('NEW-02: Escape 先清过滤再关闭；keyup 在过滤态不切 tab', () => {
+  const h = contentHarness({tabs: sampleTabs})
+  h.run('initOverlay()')
+  h.run('showSwitcher()')
+  h.run('applyFilter')('beta')
+  h.run('handleKeydown')(keyEvent('Escape'))
+  const cleared = h.run('filterQuery') === '' && h.run('tabsList.length') === 3 && h.run('isOverlayVisible') === true
+  h.run('applyFilter')('beta')
+  h.sent.length = 0
+  h.fireDocument('keyup', keyEvent('Alt'))
+  const suppressed = h.run('isOverlayVisible') === true && !h.sent.some((m) => m.action === 'SWITCH_TAB')
+  h.run('handleKeydown')(keyEvent('Escape'))
+  h.run('handleKeydown')(keyEvent('Escape'))
+  return [cleared && suppressed && h.run('isOverlayVisible') === false, `cleared=${cleared} suppressed=${suppressed}`]
+})
+
+await safeOkAsync('NEW-04: 最近词写入 trim/去重/上限 10', async () => {
+  const h = searchUIHarness()
+  await h.ui.saveRecentSearch('  Foo  ')
+  await h.ui.saveRecentSearch('foo')
+  await h.ui.saveRecentSearch('Bar')
+  const list = h.sessionStore.recentSearchTerms
+  // 忽略大小写去重：后提交的 'foo' 取代先前的 'Foo'，保留最新拼写
+  const dedup = list.join(',') === 'Bar,foo'
+  const big = searchUIHarness()
+  for (let i = 0; i < 12; i++) await big.ui.saveRecentSearch(`term${i}`)
+  return [dedup && big.sessionStore.recentSearchTerms.length === 10 && big.sessionStore.recentSearchTerms[0] === 'term11', JSON.stringify(list)]
+})
+
+await safeOkAsync('NEW-04: 空查询先列最近词，再列标签页', async () => {
+  const h = searchUIHarness({tabs: [{id: 7, title: 'Tab7', url: 'https://t.com'}], recentTerms: ['Foo', 'Bar']})
+  await h.ui.loadInitialData()
+  const types = h.ui.items.map((i) => i.type).join(',')
+  return [
+    types === 'recent-term,recent-term,tab' && h.ui.items[0].title === 'Foo',
+    `types=${types}`,
+  ]
+})
+
+safeOk('NEW-04: 点击最近词回填输入并重搜，不关闭面板', () => {
+  const h = searchUIHarness()
+  h.ui.items = [{type: 'recent-term', title: 'Foo', url: 'Foo'}]
+  h.ui.selectedIndex = 0
+  h.ui.isVisible = true
+  h.ui.input.value = 'stale'
+  h.ui.executeAction()
+  return [
+    h.ui.isVisible === true && h.ui.input.value === 'Foo' && h.sent.some((m) => m.action === 'SEARCH' && m.query === 'Foo'),
+    `visible=${h.ui.isVisible} value=${h.ui.input.value}`,
+  ]
+})
+
+safeOk('NEW-04: 最近词项不显示 URL 行、不加来源徽标', () =>
+  SRC_SEARCH_UI.includes("item.type !== 'recent-term'") &&
+  /item\.type === 'recent-term'[\s\S]{0,120}searchAgain/.test(SRC_SEARCH_UI) &&
+  !/item\.type === 'bookmark' \|\| item\.type === 'recent-term'/.test(SRC_SEARCH_UI))
+
+safeOk('NEW-01: 录制检测到冲突时保留录制态且不改另一快捷键', () => {
+  const h = optionsHarness()
+  h.run('startRecording')('tab')
+  h.run('shortcuts.search = {modifiers: ["altKey"], key: "e", code: "KeyE", display: "Alt + E"}')
+  const before = h.run('JSON.stringify(shortcuts)')
+  h.fireDocument('keydown', {
+    key: 'e', code: 'KeyE', altKey: true, metaKey: false, ctrlKey: false, shiftKey: false,
+    preventDefault() {}, stopPropagation() {},
+  })
+  return [
+    h.els['shortcut-display-tab'].textContent === h.en.shortcutConflict.message &&
+    h.run('JSON.stringify(shortcuts)') === before && h.run('recordingTarget') === 'tab',
+    `display=${h.els['shortcut-display-tab'].textContent}`,
+  ]
+})
+
+safeOk('NEW-01: 无冲突录制仍然写入并完成；保存时冲突不写 sync', () => {
+  const h = optionsHarness()
+  h.run('startRecording')('tab')
+  h.fireDocument('keydown', {
+    key: 'k', code: 'KeyK', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false,
+    preventDefault() {}, stopPropagation() {},
+  })
+  const recorded = h.run('recordingTarget') === null && h.run('shortcuts.tab.code') === 'KeyK'
+  const saveH = optionsHarness()
+  saveH.run('shortcuts.search = {...shortcuts.tab}')
+  saveH.clickSave()
+  const guarded = saveH.setCalls.length === 0 &&
+    saveH.els['i18n-saved'].textContent === saveH.en.shortcutConflict.message &&
+    saveH.els.status.classList.contains('error')
+  return [recorded && guarded, `recorded=${recorded} guarded=${guarded}`]
 })
 
 // ---- 汇总 ----

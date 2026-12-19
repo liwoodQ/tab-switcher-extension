@@ -39,8 +39,10 @@ async function cacheScreenshot(tabId, dataUrl) {
   }
 }
 
-// 切换条最多展示的标签页数量（按最近访问排序）
+// 切换条最多展示的标签页数量（固定项优先，其余按最近访问排序）
 const MAX_SWITCHER_TABS = 5
+const FAVORITE_KEY = 'favoriteTabUrls'
+const MAX_FAVORITES = 10
 
 // tabId → 固定书签名：一旦命中书签就锁定，URL 变化也不改；tab 关闭时清除。
 // 用 storage.session 而非内存 Map：MV3 service worker 休眠重启后仍保留，浏览器关闭自动清空。
@@ -95,23 +97,42 @@ async function decorateTabsWithBookmarkTitles(tabs) {
   }))
 }
 
+/** 读取固定标签页 URL；存储缺失或返回异常时按空数组处理（老数据无需迁移） */
+async function getFavoriteUrls() {
+  try {
+    // 有些测试/降级环境里 sync.get 不回调也不返回 Promise，必须防御
+    const r = (await chrome.storage.sync.get(FAVORITE_KEY)) || {}
+    const arr = r[FAVORITE_KEY]
+    return Array.isArray(arr) ? arr : []
+  } catch {
+    return []
+  }
+}
+
 /**
- * 获取当前窗口最近访问的标签页（MRU，最多 5 个，附带截图与书签名称）
- * @returns {Promise<Array>} 标签页对象数组，按最近访问倒序
+ * 获取当前窗口最近访问的标签页（固定项优先 + MRU，最多 5 个，附带截图与书签名称）
+ * @returns {Promise<Array>} 标签页对象数组
  */
 async function getAllTabs() {
-  const [tabs, bookmarkTitles, pinned] = await Promise.all([
+  const [tabs, bookmarkTitles, pinned, favUrls] = await Promise.all([
     chrome.tabs.query({currentWindow: true}),
     getBookmarkTitleMap(),
     getPinnedBookmarkTitles(),
+    getFavoriteUrls(),
   ])
   // worker 可能刚重启，先从 session 恢复截图缓存再读取
   await restoreScreenshotCache()
   // 按最近访问时间倒序（Chrome 121+ 的 tab.lastAccessed），同时间按窗口索引
   tabs.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0) || a.index - b.index)
+  // 固定项在前，组内仍保持 MRU 顺序；总数仍不超过 MAX_SWITCHER_TABS
+  const favSet = new Set(favUrls.map((u) => normalizeUrlForMatch(u)).filter(Boolean))
+  const ordered = [
+    ...tabs.filter((t) => favSet.has(normalizeUrlForMatch(t.url || ''))),
+    ...tabs.filter((t) => !favSet.has(normalizeUrlForMatch(t.url || ''))),
+  ]
 
   let pinnedChanged = false
-  const result = tabs.slice(0, MAX_SWITCHER_TABS).map((tab) => {
+  const result = ordered.slice(0, MAX_SWITCHER_TABS).map((tab) => {
     const key = String(tab.id)
     // 优先用已锁定的书签名；未被锁定且当前 URL 命中书签时写入一次，之后不再随 URL 变化
     let bookmarkTitle = pinned[key]
@@ -131,6 +152,7 @@ async function getAllTabs() {
       url: tab.url,
       favIconUrl: tab.favIconUrl,
       active: tab.active,
+      favorite: favSet.has(normalizeUrlForMatch(tab.url || '')),
       // 如果有缓存的截图，则使用截图，否则前端可以使用默认图标
       thumbnail: screenshotCache.get(tab.id) || null,
     }
@@ -243,6 +265,23 @@ function isOpenableInternalUrl(url) {
 
 // 监听来自 Content Script 的消息
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+  // 固定/取消固定切换器里的标签页：按规范化 URL 存储，最近固定排前，最多 10 条
+  if (request.action === 'TOGGLE_FAVORITE') {
+    const target = normalizeUrlForMatch(typeof request.url === 'string' ? request.url : '')
+    if (!target) {
+      sendResponse({favoriteUrls: [], isFavorite: false})
+      return true
+    }
+    getFavoriteUrls().then((urls) => {
+      const isFavorite = !urls.includes(target)
+      const next = isFavorite ? [target, ...urls].slice(0, MAX_FAVORITES) : urls.filter((u) => u !== target)
+      chrome.storage.sync.set({[FAVORITE_KEY]: next}, () => {
+        sendResponse({favoriteUrls: next, isFavorite})
+      })
+    })
+    return true
+  }
+
   if (request.action === 'GET_TABS') {
     getAllTabs().then((tabs) => {
       sendResponse({tabs})
