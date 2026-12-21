@@ -14,6 +14,7 @@ let shadowRoot = null
 
 // 键盘与 chrome.commands 两条入口共用同一去重窗口
 const SEARCH_TOGGLE_DEDUPE_MS = 120
+const SWITCH_TOGGLE_DEDUPE_MS = 120
 
 /** 扩展被重载/禁用/卸载后，旧页面里的 content script 上下文失效，调用 chrome.* 会抛 "Extension context invalidated" */
 function isExtensionAlive() {
@@ -368,8 +369,7 @@ function handleKeydown(event) {
     event.preventDefault()
     if (event.repeat) return
     if (!isOverlayVisible) {
-      initOverlay() // 确保已初始化
-      showSwitcher()
+      tryToggleSwitcher() // 与 commands 通道共用去重，避免同一次按键唤出两次
     } else {
       // 如果按住修饰键再次按主键，切换到下一个
       moveSelection(1)
@@ -435,6 +435,23 @@ document.addEventListener('keyup', (event) => {
 // 移除旧的 message listener
 let searchUI = null
 let lastSearchToggleAt = 0
+let lastSwitchToggleAt = 0
+
+/**
+ * 切换器唤出去重入口：keydown 与 commands 的 TOGGLE_SWITCHER 共用。
+ * 与搜索不同——切换器是"按住唤出、松开切换"，command 是瞬时事件没有 keyup 配对，
+ * 故 command 通道只负责唤出，切换仍走方向键/Enter/点击卡片。
+ */
+function tryToggleSwitcher() {
+  const now = Date.now()
+  if (now - lastSwitchToggleAt < SWITCH_TOGGLE_DEDUPE_MS) return false
+  lastSwitchToggleAt = now
+  if (!isOverlayVisible) {
+    initOverlay()
+    showSwitcher()
+  }
+  return true
+}
 
 /** 仅隐藏搜索面板（切换器唤起时调用；实例未创建时 no-op） */
 function hideSearchUI() {
@@ -468,9 +485,10 @@ function initSearchUI() {
   searchUI.toggle()
 }
 
-// chrome.commands 快捷键（在 chrome://extensions/shortcuts 手动绑定 Command+D）触发
+// chrome.commands 快捷键（在 chrome://extensions/shortcuts 手动绑定）触发
 chrome.runtime.onMessage.addListener((request) => {
   if (request.action === 'TOGGLE_SEARCH') tryToggleSearch()
+  else if (request.action === 'TOGGLE_SWITCHER') tryToggleSwitcher()
 })
 
 /** 窗口失焦/页面隐藏时只收起 UI，绝不触发切换（避免误切标签页） */

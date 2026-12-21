@@ -368,9 +368,13 @@ const findEl = (root, sel) => {
   return null
 }
 const makeEl = (tag = 'div') => {
+  // 真实 DOM 里 className 与 classList 是同一份状态：统一在 classes Set 维护
   const classes = new Set()
   const el = {
-    tagName: tag.toUpperCase(), id: '', className: '',
+    tagName: tag.toUpperCase(), id: '',
+    // className 赋值与 classList 增删双向同步（产品代码两种写法都用到）
+    get className() { return [...classes].join(' ') },
+    set className(v) { classes.clear(); String(v).split(/\s+/).filter(Boolean).forEach((c) => classes.add(c)) },
     // 真实 DOM 的 innerHTML='' 会清空子节点，stub 同步该行为
     get innerHTML() { return this._html || '' },
     set innerHTML(v) { this._html = String(v); if (!this._html) this.children.length = 0 },
@@ -379,8 +383,7 @@ const makeEl = (tag = 'div') => {
     classList: {
       add: (...cs) => cs.forEach((c) => classes.add(c)),
       remove: (...cs) => cs.forEach((c) => classes.delete(c)),
-      // 真实 DOM 的 className 与 classList 是同一份状态，stub 也要同步反映初始 className
-      contains: (c) => classes.has(c) || String(el.className).split(/\s+/).includes(c),
+      contains: (c) => classes.has(c),
       toggle: (c, force) => {
         const on = force === undefined ? !classes.has(c) : !!force
         if (on) classes.add(c)
@@ -1193,6 +1196,74 @@ safeOk('NEW-01: 无冲突录制仍然写入并完成；保存时冲突不写 syn
     saveH.els['i18n-saved'].textContent === saveH.en.shortcutConflict.message &&
     saveH.els.status.classList.contains('error')
   return [recorded && guarded, `recorded=${recorded} guarded=${guarded}`]
+})
+
+// ---- 10d. 切换器双通道（BUG: 切换 tab 后点空白处，focus 离开主 frame 导致 keydown 收不到）----
+// 修复思路：切换器补 chrome.commands 通道（与搜索框对称），两条入口共用 120ms 去重
+try {
+  const m = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'))
+  const sw = m.commands?.['switch-tabs']
+  ok('COMMAND-01: manifest 声明 commands.switch-tabs',
+    !!sw && sw.suggested_key?.mac === 'Command+E' && sw.suggested_key?.default === 'Alt+E',
+    JSON.stringify(sw))
+} catch (e) {
+  ok('COMMAND-01: manifest 声明 commands.switch-tabs', false, e.message)
+}
+
+safeOk('COMMAND-02: content 处理 TOGGLE_SWITCHER 且通过 tryToggleSwitcher 去重', () => {
+  const h = contentHarness({tabs: [{id: 11, title: 'A', url: 'https://a.com'}, {id: 22, title: 'B', url: 'https://b.com'}]})
+  const hasFn = typeof h.run('tryToggleSwitcher') === 'function'
+  const hasDedupe = h.run('SWITCH_TOGGLE_DEDUPE_MS') === 120
+  // command 入口唤出切换器：发 TOGGLE_SWITCHER 后容器可见
+  h.fireRuntime({action: 'TOGGLE_SWITCHER'})
+  const visible = h.container().classList.contains('hidden') === false
+  // 120ms 内第二次 command 被去重：不重复触发（状态仍可见，且无新 GET_TABS 请求）
+  const sentBefore = h.sent.filter((m) => m.action === 'GET_TABS').length
+  h.fireRuntime({action: 'TOGGLE_SWITCHER'})
+  const sentAfter = h.sent.filter((m) => m.action === 'GET_TABS').length
+  const deduped = sentBefore === sentAfter
+  return [hasFn && hasDedupe && visible && deduped,
+    `fn=${hasFn} dedupe=${hasDedupe} visible=${visible} requests=${sentBefore}->${sentAfter}`]
+})
+
+safeOk('COMMAND-03: background onCommand 同时分发 switch-tabs 与 open-search', () => {
+  let handler = null
+  let sentTo = []
+  const cch = {
+    lastError: undefined,
+    onMessage: {addListener() {}},
+    onCommand: {addListener(fn) { handler = fn }},
+    getURL: (p) => p,
+    sendMessage: () => {},
+  }
+  const c = vm.createContext({
+    chrome: {
+      runtime: cch,
+      storage: {sync: {get: (_k, cb) => cb && cb({})}, onChanged: {addListener() {}}, session: {get: () => Promise.resolve({}), set: () => Promise.resolve()}},
+      tabs: {query: (_q, cb) => cb && cb([{id: 7}]), sendMessage: (id, msg) => sentTo.push(msg), onUpdated: {addListener() {}}, onActivated: {addListener() {}}, onRemoved: {addListener() {}}, update: () => {}, get: () => {}, create: () => {}},
+      bookmarks: {getTree: (cb) => cb && cb([]), search: () => Promise.resolve([])},
+      history: {search: () => Promise.resolve([])},
+      commands: {onCommand: {addListener(fn) { handler = fn }}},
+      windows: {WINDOW_ID_CURRENT: 1},
+    },
+    document: {addEventListener() {}, createElement: () => makeEl(), body: {appendChild() {}}},
+    window: {focus() {}, addEventListener() {}},
+    navigator: {platform: 'MacIntel', userAgent: 'Chrome/120'},
+    console, URL, Map, Set, Promise, Object, Array, JSON, String, Number, Date, Math, RegExp, Error,
+    setTimeout, clearTimeout,
+  })
+  vm.runInContext(fs.readFileSync(path.join(ROOT, 'shared.js'), 'utf8'), c, {filename: 'shared.js(test)'})
+  vm.runInContext(SRC_BACKGROUND, c, {filename: 'background.js(test)'})
+  const installed = typeof handler === 'function'
+  if (installed) {
+    handler('switch-tabs')
+    handler('open-search')
+    handler('unknown-command')
+  }
+  const actions = sentTo.map((m) => m.action)
+  const okDist = actions.filter((a) => a === 'TOGGLE_SWITCHER').length === 1 &&
+    actions.filter((a) => a === 'TOGGLE_SEARCH').length === 1 && actions.length === 2
+  return [installed && okDist, `installed=${installed} actions=${actions.join(',')}`]
 })
 
 // ---- 汇总 ----

@@ -207,3 +207,11 @@ Manifest V3，`default_locale: en`，支持 Chrome / Edge。
 | 缓存随 worker 终止 | MV3 service worker 空闲后终止，截图缓存清空后逐页重抓 | 平台限制 |
 | 无自动化测试 | 依赖手动检查清单（见 AGENTS.md §6） | 工程债 |
 | 开发产物 | 仓库根外层 `.history/`、`.trae/`、`tab-switcher-extension.cpgz` 未纳入版本管理 | 低 |
+
+## 历史版本：v1.1.18（搜索框所有已打开标签页优先显示书签名称，2026-12-19）
+
+- 原因：v1.1.17 只用锁定书签名（`TAB_BOOKMARK_KEY`），未被切换器锁定过的 tab 即便 URL 命中书签仍显示页面标题。
+- 方案：
+  - `background.js` 新增 `decorateTabsWithBookmarkTitles()`：书签名优先级 = 锁定值（URL 变化也保持）> 当前 URL 命中书签映射 > 页面标题。
+  - `SEARCH` 与 `GET_ALL_TABS` 两处都调用该 helper：搜索结果与空查询初始列表都优先显示书签名。
+- 验证：4 个 JS `node --check` 通过；优先级冒烟通过（未锁定用实时映射、锁定用锁定名、无书签回退，两路均可搜到）。

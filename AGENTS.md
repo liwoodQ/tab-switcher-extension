@@ -42,7 +42,7 @@ Chrome / Edge 的 Manifest V3 扩展，键盘驱动的**标签页切换器 + 全
   | `TOGGLE_FAVORITE` | `{favoriteUrls, isFavorite}` | 固定/取消固定切换器里的 tab：后台按 `normalizeUrlForMatch()` 增删 `favoriteTabUrls`，最近固定排前、上限 10；关闭 tab 不清理 |
   | `OPEN_URL` | `{success}` | `chrome.tabs.create` 打开内置/自定义协议地址（`chrome://`、`edge://`、`quark://`、`about:` 等） |
 
-  反向消息（background → content）：`TOGGLE_SEARCH`，由 `chrome.commands` 的 `open-search` 命令触发（background 用 `chrome.tabs.sendMessage` 发给当前 tab），content 收到后调用 `tryToggleSearch()`（去重守卫已上移到该入口）。
+  反向消息（background → content）：`TOGGLE_SEARCH`、`TOGGLE_SWITCHER`，由 `chrome.commands` 的 `open-search` / `switch-tabs` 命令触发（background 用 `chrome.tabs.sendMessage` 发给当前 tab），content 收到后分别调用 `tryToggleSearch()` / `tryToggleSwitcher()`（去重守卫在这两个入口）。**切换器必须保留 commands 通道**：页面点击后焦点可能进入 iframe，主 frame 的 content script 收不到 keydown，只有浏览器级 commands 能唤出。
 
   新增 action 时两处都要改：`background.js` 的 `onMessage` 与调用方。异步响应必须 `return true`。
 - **存储键**：`chrome.storage.sync`：`shortcut`（切换器）、`searchShortcut`（搜索面板）、`searchEngineUrl`（默认 `https://www.google.com/search?q=%s`）、`favoriteTabUrls`（固定 tab 的规范化 URL，最多 10，缺失回 `[]`）；`chrome.storage.session`：`recentSearchTerms`（最近搜索词，最多 10，浏览器关闭清空）。content 页监听 `storage.onChanged` 实时更新快捷键。
@@ -51,6 +51,7 @@ Chrome / Edge 的 Manifest V3 扩展，键盘驱动的**标签页切换器 + 全
   - `options.js` 的 `formatShortcut()` 也按平台显示修饰键名（macOS: Command/Option，其他: Win/Alt）。
   - 切换键走 content script `keydown`（capture 阶段）+ `preventDefault()`；`keyup` 释放对应修饰键时切换（`modifierKeys` 映射已含 Alt）。
   - **macOS 上 `Command + D` 是 Chrome 菜单级快捷键（Bookmark This Tab…），网页 `keydown` 拦不住**（`preventDefault` 无效）。因此搜索另走 `manifest.json` 的 `commands.open-search`（`chrome.commands`），用户在 `chrome://extensions/shortcuts` 手动把它绑成 `Command + D` 后由 Chrome 路由到扩展。Chrome 不允许安装时自动抢占该键，只能手动绑。
+  - **切换器同样有 commands 兜底**（`commands.switch-tabs`）：页面点击后焦点若进入 iframe，主 frame 的 content script 收不到 `keydown`，此时只有浏览器级 commands 能唤出。command 是瞬时事件、无 keyup 配对，故只负责唤出，切换走方向键/Enter/点击卡片。两条入口走 `tryToggleSwitcher()` 120ms 去重。若 Command+E 被浏览器保留无法绑定，需在 `chrome://extensions/shortcuts` 手动设。
   - `keydown` 与 command 对同一按键有 120ms 去重守卫（`SEARCH_TOGGLE_DEDUPE_MS` + `lastSearchToggleAt`），两条入口统一走 `tryToggleSearch()`，防止双重 toggle；`event.repeat` 直接忽略。
   - 受限页（`chrome://`、Web Store）不注入 content script，快捷键不生效。
   - 旧默认值（Option+` / Option+D）存储会被 `isLegacyDefault()` 判定为未自定义并迁移到新默认，用户自定义值不受影响。

@@ -387,16 +387,19 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   }
 })
 
-// 处理扩展命令快捷键（macOS 上 Command+D 是 Chrome 菜单级快捷键，网页无法拦截；
-// 需用户在 chrome://extensions/shortcuts 手动把 chrome.commands 绑定为 Command+D）
+// 处理扩展命令快捷键（浏览器级通道，不受页面焦点所在 frame 限制）：
+// - open-search：macOS 上 Command+D 是 Chrome 菜单级快捷键，网页 keydown 拦不住
+// - switch-tabs：页面点击后焦点可能进入 iframe，主 frame 的 content script 收不到 keydown
+// 两条命令都需用户在 chrome://extensions/shortcuts 手动绑定（Chrome 不允许自动抢占）
 chrome.commands.onCommand.addListener((command) => {
-  if (command !== 'open-search') return
+  const action = command === 'open-search' ? 'TOGGLE_SEARCH' : command === 'switch-tabs' ? 'TOGGLE_SWITCHER' : null
+  if (!action) return
 
   chrome.tabs.query({active: true, currentWindow: true}, (tabs) => {
     const tab = tabs[0]
     if (!tab || tab.id == null) return
-    // 通知当前页面的 content script 切换搜索面板；受限页无 content script，忽略错误
-    chrome.tabs.sendMessage(tab.id, {action: 'TOGGLE_SEARCH'}, () => {
+    // 通知当前页面的 content script；受限页无 content script，忽略错误
+    chrome.tabs.sendMessage(tab.id, {action}, () => {
       void chrome.runtime.lastError
     })
   })
