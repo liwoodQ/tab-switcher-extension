@@ -65,8 +65,65 @@ async function savePinnedBookmarkTitles(obj) {
   }
 }
 
+// 所有 pinned 读-改-写串行化：onCreated/onUpdated/onRemoved 与查询消息可能并发到达，
+// 交错会丢锁或复活已删锁。禁止在 withPinned 内再次调用 withPinned（不可重入）。
+let pinnedQueue = Promise.resolve()
+
+async function withPinned(mutator) {
+  const run = pinnedQueue.then(async () => {
+    const pinned = await getPinnedBookmarkTitles()
+    const changed = await mutator(pinned)
+    if (changed) await savePinnedBookmarkTitles(pinned)
+    return {...pinned}
+  })
+  pinnedQueue = run.catch(() => {})
+  return run
+}
+
+/** 显式 provenance 落锁：点书签打开/切换时把书签名绑定到 tabId，可纠正已有旧锁 */
+async function pinBookmarkTitle(tabId, title) {
+  if (tabId == null || typeof title !== 'string') return
+  const value = title.trim().slice(0, 200)
+  if (!value) return
+  const key = String(tabId)
+  await withPinned((pinned) => {
+    if (pinned[key] === value) return false
+    pinned[key] = value
+    return true
+  })
+}
+
 /**
- * 读取浏览器书签，建立 URL → 书签名称 映射。
+ * 书签 URL 匹配键：协议与 host 小写、去路径末尾斜杠（根路径除外），
+ * 保留 query 与 hash（hash 路由二次跳转、同站多 query 书签不能混淆）。
+ * 非 http(s) 或解析失败返回 ''。
+ */
+function bookmarkKey(url) {
+  if (typeof url !== 'string' || !url) return ''
+  try {
+    const u = new URL(url)
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return ''
+    let path = u.pathname
+    if (path.length > 1 && path.endsWith('/')) path = path.slice(0, -1)
+    return `${u.protocol.toLowerCase()}//${u.host.toLowerCase()}${path}${u.search}${u.hash}`
+  } catch {
+    return ''
+  }
+}
+
+/** 精确键优先；含 hash 时再查去 hash 基键（兼容 hash 路由二次跳转），绝不按 origin 兜底 */
+function lookupBookmarkTitle(map, url) {
+  const key = bookmarkKey(url)
+  if (!key) return null
+  const exact = map.get(key)
+  if (exact) return exact
+  const hashIdx = key.indexOf('#')
+  if (hashIdx >= 0) return map.get(key.slice(0, hashIdx)) || null
+  return null
+}
+
+/**
+ * 读取浏览器书签，建立规范化 URL → 书签名称 映射。
  * 走 chrome.bookmarks API（Vivaldi 等 Chromium 分支读的就是其 Bookmarks 文件），扩展无法直接读本地文件。
  */
 function getBookmarkTitleMap() {
@@ -75,7 +132,8 @@ function getBookmarkTitleMap() {
       const map = new Map()
       const walk = (nodes) => {
         for (const node of nodes) {
-          if (node.url && !map.has(node.url)) map.set(node.url, node.title)
+          const key = bookmarkKey(node.url)
+          if (key && !map.has(key)) map.set(key, node.title)
           if (node.children) walk(node.children)
         }
       }
@@ -86,14 +144,36 @@ function getBookmarkTitleMap() {
 }
 
 /**
- * 给标签页附加显示用书签名：优先锁定值（URL 变化也保持），否则按当前 URL 查书签映射。
- * 供搜索面板的 SEARCH 与 GET_ALL_TABS 共用，与切换器心智一致。
+ * 批量按当前 URL 规范化自动落锁（不覆盖已有锁）。
+ * 已锁定的 tab 短路、不读书签树；仅 pinnedChanged 时写一次 session。
+ */
+async function autoPinByBookmarkUrl(tabs, bookmarkTitles) {
+  return withPinned(async (pinned) => {
+    const pending = (tabs || []).filter((t) => t && t.id != null && !pinned[String(t.id)])
+    if (pending.length === 0) return false
+    const map = bookmarkTitles || await getBookmarkTitleMap()
+    let pinnedChanged = false
+    for (const tab of pending) {
+      const title = lookupBookmarkTitle(map, tab.url || tab.pendingUrl)
+      if (title) {
+        pinned[String(tab.id)] = title
+        pinnedChanged = true
+      }
+    }
+    return pinnedChanged
+  })
+}
+
+/**
+ * 给标签页附加显示用书签名：先补齐自动落锁，再优先取锁定值（URL 变化也保持），
+ * 否则按当前 URL 查书签映射。供搜索面板的 SEARCH 与 GET_ALL_TABS 共用，与切换器心智一致。
  */
 async function decorateTabsWithBookmarkTitles(tabs) {
-  const [bookmarkTitles, pinned] = await Promise.all([getBookmarkTitleMap(), getPinnedBookmarkTitles()])
+  const bookmarkTitles = await getBookmarkTitleMap()
+  const pinned = await autoPinByBookmarkUrl(tabs, bookmarkTitles)
   return tabs.map((tab) => ({
     ...tab,
-    bookmarkTitle: pinned[String(tab.id)] || bookmarkTitles.get(tab.url) || null,
+    bookmarkTitle: pinned[String(tab.id)] || lookupBookmarkTitle(bookmarkTitles, tab.url) || null,
   }))
 }
 
@@ -114,10 +194,9 @@ async function getFavoriteUrls() {
  * @returns {Promise<Array>} 标签页对象数组
  */
 async function getAllTabs() {
-  const [tabs, bookmarkTitles, pinned, favUrls] = await Promise.all([
+  const [tabs, bookmarkTitles, favUrls] = await Promise.all([
     chrome.tabs.query({currentWindow: true}),
     getBookmarkTitleMap(),
-    getPinnedBookmarkTitles(),
     getFavoriteUrls(),
   ])
   // worker 可能刚重启，先从 session 恢复截图缓存再读取
@@ -130,36 +209,21 @@ async function getAllTabs() {
     ...tabs.filter((t) => favSet.has(normalizeUrlForMatch(t.url || ''))),
     ...tabs.filter((t) => !favSet.has(normalizeUrlForMatch(t.url || ''))),
   ]
+  // 切片前对全部 tab 落锁：第 6 名及以后稍后进入前 5 时仍保持书签名
+  const pinned = await autoPinByBookmarkUrl(tabs, bookmarkTitles)
 
-  let pinnedChanged = false
-  const result = ordered.slice(0, MAX_SWITCHER_TABS).map((tab) => {
-    const key = String(tab.id)
-    // 优先用已锁定的书签名；未被锁定且当前 URL 命中书签时写入一次，之后不再随 URL 变化
-    let bookmarkTitle = pinned[key]
-    if (!bookmarkTitle) {
-      const hit = bookmarkTitles.get(tab.url)
-      if (hit) {
-        bookmarkTitle = hit
-        pinned[key] = hit
-        pinnedChanged = true
-      }
-    }
-    return {
-      id: tab.id,
-      title: tab.title,
-      // 前端优先显示书签名，URL 再变也保持锁定值
-      bookmarkTitle: bookmarkTitle || null,
-      url: tab.url,
-      favIconUrl: tab.favIconUrl,
-      active: tab.active,
-      favorite: favSet.has(normalizeUrlForMatch(tab.url || '')),
-      // 如果有缓存的截图，则使用截图，否则前端可以使用默认图标
-      thumbnail: screenshotCache.get(tab.id) || null,
-    }
-  })
-
-  if (pinnedChanged) await savePinnedBookmarkTitles(pinned)
-  return result
+  return ordered.slice(0, MAX_SWITCHER_TABS).map((tab) => ({
+    id: tab.id,
+    title: tab.title,
+    // 前端优先显示书签名，URL 再变也保持锁定值
+    bookmarkTitle: pinned[String(tab.id)] || lookupBookmarkTitle(bookmarkTitles, tab.url) || null,
+    url: tab.url,
+    favIconUrl: tab.favIconUrl,
+    active: tab.active,
+    favorite: favSet.has(normalizeUrlForMatch(tab.url || '')),
+    // 如果有缓存的截图，则使用截图，否则前端可以使用默认图标
+    thumbnail: screenshotCache.get(tab.id) || null,
+  }))
 }
 
 /**
@@ -185,11 +249,20 @@ async function captureCurrentTab() {
   }
 }
 
-// 监听标签页更新，加载完成时尝试截图
+// 新标签页创建时按当前 URL 自动落锁（书签打开后 SPA 可能立刻改 URL，需尽早锁定）
+chrome.tabs.onCreated.addListener((tab) => {
+  if (tab && tab.id != null && (tab.url || tab.pendingUrl)) {
+    autoPinByBookmarkUrl([{id: tab.id, url: tab.url || tab.pendingUrl}])
+  }
+})
+
+// 监听标签页更新，加载完成时尝试截图并按书签 URL 自动落锁
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.status === 'complete' && tab.active) {
     captureCurrentTab()
   }
+  const url = changeInfo.url || (changeInfo.status === 'complete' && tab && tab.url)
+  if (url) autoPinByBookmarkUrl([tab || {id: tabId, url}])
 })
 
 // 监听标签页激活，激活后稍作延迟截图（等待渲染）
@@ -209,12 +282,9 @@ chrome.tabs.onRemoved.addListener((tabId) => {
       chrome.storage.session.set({[SCREENSHOT_KEY]: obj}).catch(() => {})
     }
   })
-  getPinnedBookmarkTitles().then((pinned) => {
-    const key = String(tabId)
-    if (key in pinned) {
-      delete pinned[key]
-      savePinnedBookmarkTitles(pinned)
-    }
+  withPinned((pinned) => {
+    delete pinned[String(tabId)]
+    return true
   })
 })
 
@@ -355,22 +425,27 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   // 书签/链接：若对应标签页已打开则切换过去，否则新建
   if (request.action === 'SWITCH_OR_OPEN_URL') {
     const url = typeof request.url === 'string' ? request.url.trim() : ''
+    const title = typeof request.bookmarkTitle === 'string' ? request.bookmarkTitle.trim() : ''
     // 只接受 http/https（content 侧已用 safeUrl 校验，这里再守一层）
     if (!/^https?:\/\//i.test(url)) {
       sendResponse({switched: false, opened: false})
       return true
     }
     const target = normalizeUrlForMatch(url)
-    chrome.tabs.query({}, (tabs) => {
+    chrome.tabs.query({}, async (tabs) => {
       const match = target ? tabs.find((t) => normalizeUrlForMatch(t.url || '') === target) : null
       if (match && match.id != null) {
+        // 点书签命中已打开 tab 时，显式 provenance 纠正旧锁；锁落盘后再回包
+        if (title) await pinBookmarkTitle(match.id, title)
         activateTab(match.id)
         sendResponse({switched: true, tabId: match.id})
         return
       }
-      // 无匹配：新建标签页
-      chrome.tabs.create({url}, (tab) => {
-        sendResponse({switched: false, opened: !chrome.runtime.lastError && !!tab})
+      // 无匹配：新建标签页，锁必须在 sendResponse 前落盘
+      chrome.tabs.create({url}, async (tab) => {
+        const opened = !chrome.runtime.lastError && !!tab
+        if (tab && tab.id != null && title) await pinBookmarkTitle(tab.id, title)
+        sendResponse({switched: false, opened})
       })
     })
     return true

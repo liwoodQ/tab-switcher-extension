@@ -452,8 +452,15 @@ class SearchUI {
       chrome.runtime.sendMessage({action: 'SWITCH_TAB', tabId: item.id})
     } else if (item.type === 'bookmark' || item.type === 'history') {
       // 历史项与书签项行为一致：已在标签页打开则切换过去，否则新建
+      // 书签项附带 provenance 书签名，供后台显式落锁（SPA 路由改 URL 后仍保持）
       const url = this.safeUrl(item.url)
-      if (url) chrome.runtime.sendMessage({action: 'SWITCH_OR_OPEN_URL', url})
+      if (url) {
+        const msg = {action: 'SWITCH_OR_OPEN_URL', url}
+        if (item.type === 'bookmark' && typeof item.title === 'string' && item.title.trim()) {
+          msg.bookmarkTitle = item.title.trim()
+        }
+        chrome.runtime.sendMessage(msg)
+      }
     } else if (item.type === 'url') {
       // 用户手输地址保持直接新开窗口
       const url = this.safeUrl(item.url)

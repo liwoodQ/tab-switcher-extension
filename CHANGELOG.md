@@ -1,8 +1,25 @@
 # 版本与改动记录 — Tab Switcher & Search
 
-> 仅保留最近 5 个版本；更早见 `docs/CHANGELOG-archive.md`，完整提交记录见 `git log`。最近更新：2026-12-19。
+> 仅保留最近 5 个版本；更早见 `docs/CHANGELOG-archive.md`，完整提交记录见 `git log`。最近更新：2026-12-23。
 
-## 当前版本：v1.1.23（切换器补 commands 通道，修复焦点离开主 frame 后无法唤出，2026-12-21）
+## 当前版本：v1.1.24（修复 SPA 路由导致切换器书签名丢失，2026-12-23）
+
+- 现象：从搜索面板点书签打开新标签页后，现代路由 SPA 在域名不变的情况下立刻改写 URL（hash 或 pathname）与页面标题；切换器显示的名称不再是书签名称，而是回退成页面标题。
+- 根因：
+  - C1 主因：书签项走 `SWITCH_OR_OPEN_URL` 只传 `url`，`chrome.tabs.create` 回调丢弃 `tab.id` 且未写 `TAB_BOOKMARK_KEY`；SPA 改 URL/title 后，惰性落锁时已查不到原始书签 URL，只能回退 `tab.title`。
+  - C2：`getBookmarkTitleMap()` 用原始 `node.url` 建键、查找用原始 `tab.url` 精确匹配，`safeUrl` 补 `/`、hash/尾斜杠差异都会失配。
+  - 加重 C3（`decorateTabsWithBookmarkTitles` 只读不写）与 C4（`getAllTabs` 先 `slice(0,5)` 再落锁）。
+  - 明确否决按 origin 兜底：同域名多书签会串名；pathname 路由 SPA 唯一可靠解是显式 provenance 落锁。
+- 方案：
+  - `search-ui.js`：bookmark 项在 `SWITCH_OR_OPEN_URL` 中附 `bookmarkTitle: item.title.trim()`，history 项保持不变。
+  - `background.js`：新增 `withPinned()` 串行读-改-写队列、`pinBookmarkTitle()` 显式落锁、`autoPinByBookmarkUrl()` 批量自动落锁；新增 `bookmarkKey()`（保留 query/hash、去尾斜杠）与 `lookupBookmarkTitle()`（精确优先、hash 退回基键、不按 origin 兜底）；`getAllTabs()` 在切片前对全部 tab 落锁、`decorateTabsWithBookmarkTitles()` 补齐落锁；新增 `chrome.tabs.onCreated` 与 `onUpdated` 自动落锁；`onRemoved` 纳入同一队列；`SWITCH_OR_OPEN_URL` 在 `sendResponse` 前落盘（命中已有 tab 时可纠正旧锁）。
+  - `check.mjs`：`backgroundHarness` 升级为有状态 session + 书签树 + tabs 事件捕获 + 队列收敛 `flush()`；新增 PIN-01~PIN-14 断言（核心回归、pathname 路由、provenance 传递、onCreated/onUpdated、尾斜杠、同域名/多 hash/query 护栏、第 6 名及以后、查询侧补齐、已有锁保护、并发清理、AGENTS 存储键清单）。
+  - `AGENTS.md`：同步存储键清单、三条落锁入口与已知限制。
+- 验证：先补断言确认红阶段 **100/110**（10 条 PIN 失败：01/02/03/04/05/06/10/11/12/14）；改码后 **110/110** 全绿。
+- 待用户手动验证：搜索面板点书签「我的工作台」打开新标签页 → SPA 跳到 `#/dashboard` 或 `/workspace/42` → 唤出切换器与搜索面板均仍显示「我的工作台」；同域名不同书签（`/`、`/settings`、`?tab=1`、多 `#`）互不串名；关闭该 tab 后重开不残留旧锁。
+- 版本归档：`v1.1.19` 按"仅保留最近 5 个版本"约定移入 `docs/CHANGELOG-archive.md`。
+
+## 历史版本：v1.1.23（切换器补 commands 通道，修复焦点离开主 frame 后无法唤出，2026-12-21）
 
 - 现象：切换器切完 tab 后，页面空白处点一下鼠标，切换器无法唤出；搜索框仍能唤出；搜索框开一次再取消后切换器恢复正常。
 - 根因：切换器只有 content script 的 `keydown` 单通道，焦点进入 iframe/非主 frame 后主 frame 收不到按键；搜索框有 `keydown` + `chrome.commands` 双通道，浏览器级 commands 不受 frame 限制，且其 `input.focus()` 把焦点拉回主 frame，故开关一次后切换器恢复。
@@ -56,15 +73,4 @@
 - 待用户手动验证：点击卡片切换、浮层显示时按 Enter 切换、切换器/搜索面板互相唤起时不叠加、无效 tab 切换不再误报成功。
 - 版本归档：`v1.1.15` 按"仅保留最近 5 个版本"约定移入 `docs/CHANGELOG-archive.md`。
 
-## 历史版本：v1.1.19（快捷键平台自适应：Windows 用 Alt+E/Alt+D，2026-12-19）
-
-- 原因：默认快捷键硬编码为 `metaKey`（Command）；Windows 上 metaKey 是 Win 键，`Win+E` 被资源管理器占用且网页收不到，切换器完全不可用。
-- 方案：
-  - `content.js` / `options.js` 新增 `IS_MAC`（`navigator.platform`/`userAgent` 判断）：macOS 默认 `Command+E`/`Command+D`，Windows/Linux 默认 `Alt+E`/`Alt+D`。
-  - `LEGACY_*_SHORTCUTS` 扩为数组，纳入旧 Command 默认值 → 保存过旧默认的用户自动迁移到平台默认；用户自定义值不受影响。
-  - `options.js` `formatShortcut()` 按平台显示修饰键名（macOS: Command/Option，其他: Win/Alt）；`options.html` 提示文案去硬编码 Command。
-  - `manifest.json` 未改：`commands.open-search` 的 suggested_key 本就是 Windows=Alt+D / mac=Command+D。
-- 验证：`node check.mjs` 28/28 通过（新增 Windows/macOS 平台默认值、legacy 迁移、自定义值不误判断言）。
-- 待用户手动验证：Windows 浏览器加载扩展后 `Alt+E` 唤出切换器、`Alt+D` 唤出搜索面板（搜索另可在 `chrome://extensions/shortcuts` 确认 `Open the search panel` 绑定）。
-
-查看更早版本（v1.1.18 及以前）见 `docs/CHANGELOG-archive.md`，完整提交记录见 `git log`。
+查看更早版本（v1.1.19 及以前）见 `docs/CHANGELOG-archive.md`，完整提交记录见 `git log`。

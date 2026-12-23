@@ -38,14 +38,14 @@ Chrome / Edge 的 Manifest V3 扩展，键盘驱动的**标签页切换器 + 全
   | `GET_ALL_TABS` | `{tabs}` | 搜索面板初始数据（tab 附带 `bookmarkTitle`） |
   | `SEARCH` | `{tabs, bookmarks, history}` 各最多 5 条 | 综合搜索，URL 去重；tab 匹配含锁定书签名，tab 附带 `bookmarkTitle` |
   | `SWITCH_TAB` | `{success}`（真实反映切换结果，依据 `chrome.tabs.update` 的 `lastError`） | 切 tab，跨窗口时聚焦窗口（走 `activateTab()`，无效 tabId 返回 `false`） |
-  | `SWITCH_OR_OPEN_URL` | `{switched, opened}` | 书签与历史记录结果共用：按 `normalizeUrlForMatch()` 匹配已打开 tab，命中则切换，否则新建；用户手输 url 项仍走 `window.open` |
+  | `SWITCH_OR_OPEN_URL` | `{switched, opened}` | 书签与历史记录结果共用：按 `normalizeUrlForMatch()` 匹配已打开 tab，命中则切换，否则新建；书签项可附 `bookmarkTitle` 作为显式 provenance 落锁；用户手输 url 项仍走 `window.open` |
   | `TOGGLE_FAVORITE` | `{favoriteUrls, isFavorite}` | 固定/取消固定切换器里的 tab：后台按 `normalizeUrlForMatch()` 增删 `favoriteTabUrls`，最近固定排前、上限 10；关闭 tab 不清理 |
   | `OPEN_URL` | `{success}` | `chrome.tabs.create` 打开内置/自定义协议地址（`chrome://`、`edge://`、`quark://`、`about:` 等） |
 
   反向消息（background → content）：`TOGGLE_SEARCH`、`TOGGLE_SWITCHER`，由 `chrome.commands` 的 `open-search` / `switch-tabs` 命令触发（background 用 `chrome.tabs.sendMessage` 发给当前 tab），content 收到后分别调用 `tryToggleSearch()` / `tryToggleSwitcher()`（去重守卫在这两个入口）。**切换器必须保留 commands 通道**：页面点击后焦点可能进入 iframe，主 frame 的 content script 收不到 keydown，只有浏览器级 commands 能唤出。
 
   新增 action 时两处都要改：`background.js` 的 `onMessage` 与调用方。异步响应必须 `return true`。
-- **存储键**：`chrome.storage.sync`：`shortcut`（切换器）、`searchShortcut`（搜索面板）、`searchEngineUrl`（默认 `https://www.google.com/search?q=%s`）、`favoriteTabUrls`（固定 tab 的规范化 URL，最多 10，缺失回 `[]`）；`chrome.storage.session`：`recentSearchTerms`（最近搜索词，最多 10，浏览器关闭清空）。content 页监听 `storage.onChanged` 实时更新快捷键。
+- **存储键**：`chrome.storage.sync`：`shortcut`（切换器）、`searchShortcut`（搜索面板）、`searchEngineUrl`（默认 `https://www.google.com/search?q=%s`）、`favoriteTabUrls`（固定 tab 的规范化 URL，最多 10，缺失回 `[]`）；`chrome.storage.session`：`tabBookmarkTitles`（`TAB_BOOKMARK_KEY`，`tabId → 书签名`）、`screenshotCache`（`SCREENSHOT_KEY`，tabId → JPEG dataUrl，最多 20）、`recentSearchTerms`（最近搜索词，最多 10，浏览器关闭清空）。content 页监听 `storage.onChanged` 实时更新快捷键。
 - **快捷键默认值（平台自适应）**：macOS 为 `Command + E` 切换、`Command + D` 搜索；Windows/Linux 为 `Alt + E` 切换、`Alt + D` 搜索。检测用 `navigator.platform`/`userAgent`（`IS_MAC`）。唯一定义处是 `shared.js` 的 `IS_MAC` / `DEFAULT_*` / `LEGACY_*`；`content.js`、`options.js`、`search-ui.js` 都引用 `Shared.*`，`README.md` 文案与之保持一致。
   - Windows 上 `metaKey` 是 Win 键：`Win+E` 被资源管理器占用、网页收不到，故改用 `altKey`。旧 Command 默认值（`LEGACY_*_SHORTCUTS`）视为未自定义，自动迁移到平台默认；用户自定义值不受影响。
   - `options.js` 的 `formatShortcut()` 也按平台显示修饰键名（macOS: Command/Option，其他: Win/Alt）。
@@ -55,9 +55,9 @@ Chrome / Edge 的 Manifest V3 扩展，键盘驱动的**标签页切换器 + 全
   - `keydown` 与 command 对同一按键有 120ms 去重守卫（`SEARCH_TOGGLE_DEDUPE_MS` + `lastSearchToggleAt`），两条入口统一走 `tryToggleSearch()`，防止双重 toggle；`event.repeat` 直接忽略。
   - 受限页（`chrome://`、Web Store）不注入 content script，快捷键不生效。
   - 旧默认值（Option+` / Option+D）存储会被 `isLegacyDefault()` 判定为未自定义并迁移到新默认，用户自定义值不受影响。
-- **切换器数据源**：`GET_TABS` → `background.js` 的 `getAllTabs()` 按 `tab.lastAccessed`（Chrome 121+）倒序取 **最近 5 个**（`MAX_SWITCHER_TABS = 5`）。`GET_ALL_TABS`（搜索面板初始列表）不过滤、保持全部标签页。切换器选中默认为当前 active 的下一项（MRU 第 2 项）。切换卡片标题优先取 `bookmarkTitle`（URL 命中书签时），否则取页面标题。
-- **书签映射**：`background.js` 的 `getBookmarkTitleMap()` 用 `chrome.bookmarks.getTree()` 递归建 `URL → 书签名称`（同名 URL 取首次出现）。Vivaldi 等 Chromium 分支的 `Bookmarks` 文件（`~/Library/Application Support/Vivaldi/Default/Bookmarks`，标准 Chromium JSON）由 API 读取，扩展**不能直接读本地文件**。搜索结果右侧的 `source-badge` 对 bookmark/history 项常驻显示来源图标（独立于 hover 才显的 action 提示）。
-- **书签名锁定**：切换器的 `bookmarkTitle` 一旦按当前 URL 命中书签就写入 `chrome.storage.session` 的 `TAB_BOOKMARK_KEY`（`tabId → 书签名`），之后该 tab 的 URL 再变也保持锁定名；仅 `chrome.tabs.onRemoved` 时清除。用 `storage.session` 而非内存 Map，是为了 MV3 worker 休眠重启不丢、浏览器关闭自动清空。
+- **切换器数据源**：`GET_TABS` → `background.js` 的 `getAllTabs()` 按 `tab.lastAccessed`（Chrome 121+）倒序取 **最近 5 个**（`MAX_SWITCHER_TABS = 5`）；落锁发生在 `slice(0, 5)` 之前，对全部 tab 生效。`GET_ALL_TABS`（搜索面板初始列表）不过滤、保持全部标签页。切换器选中默认为当前 active 的下一项（MRU 第 2 项）。切换卡片标题优先取 `bookmarkTitle`（URL 命中书签时），否则取页面标题。
+- **书签映射**：`background.js` 的 `getBookmarkTitleMap()` 用 `chrome.bookmarks.getTree()` 递归建 `规范化 URL → 书签名称`（同名键取首次出现）。匹配键 `bookmarkKey()` 仅对 http(s) 生效：协议/host 小写、去路径末尾斜杠（根路径除外），**保留 query 与 hash**；`lookupBookmarkTitle()` 先精确匹配，含 `#` 时再退到去 hash 基键（兼容 hash 路由二次跳转），**绝不按 origin 兜底**（同域名多书签会串名）。Vivaldi 等 Chromium 分支的 `Bookmarks` 文件（`~/Library/Application Support/Vivaldi/Default/Bookmarks`，标准 Chromium JSON）由 API 读取，扩展**不能直接读本地文件**。搜索结果右侧的 `source-badge` 对 bookmark/history 项常驻显示来源图标（独立于 hover 才显的 action 提示）。
+- **书签名锁定**：`chrome.storage.session` 的 `TAB_BOOKMARK_KEY`（`tabId → 书签名`）一旦落锁，该 tab 的 URL/标题再变也保持锁定名。三条落锁入口：① **显式 provenance**——`search-ui.js` 点书签项发 `SWITCH_OR_OPEN_URL` 时附 `bookmarkTitle`，后台在 `sendResponse` 前用 `pinBookmarkTitle()` 落锁（可纠正旧锁），覆盖 SPA 立即改 pathname 的场景；② **规范化自动落锁**——`chrome.tabs.onCreated` / `onUpdated`（`changeInfo.url` 或 `status:'complete'`）按 `autoPinByBookmarkUrl()` 批量落锁；③ **查询侧补齐**——`GET_TABS` / `GET_ALL_TABS` / `SEARCH` 在切片或返回前调用同一 helper，保证第 6 名及以后与搜索侧也落锁。自动落锁**不覆盖已有锁**，已锁定 tab 短路不读书签树；所有读写经 `withPinned()` 串行化读-改-写防并发丢锁/复活；**仅 `chrome.tabs.onRemoved` 时清除**。用 `storage.session` 而非内存 Map，是为了 MV3 worker 休眠重启不丢、浏览器关闭自动清空。
 - **内置地址直开**：搜索词符合 `scheme://...`（非 http/https）或 `about:xxx` 时生成 `internal-url` 项 → `executeAction` 发 `OPEN_URL` → `background.js` 用 `chrome.tabs.create` 打开（页面 `window.open` 打不开特权页）。`javascript:/data:/file:/blob:/vbscript:/filesystem:` 在 content 与 background 双侧拒绝。直开失败时 `aliasInternalUrl()` 按 UA 猜分支前缀（Edg→edge、OPR→opera、Quark→quark、Vivaldi→vivaldi、YaBrowser→browser）重试一次。**Chromium 无 API 枚举或读取浏览器私有 scheme 表**，前缀映射仅启发式。
 - **常用内置页面清单**：`search-ui.js` 顶部 `INTERNAL_PAGES`（11 条，`chrome://` 地址 + 中英标题 + 关键词），`matchInternalPages()` 按标题/别名/URL 片段匹配（前缀命中优先，最多 5 条）；结果顺序：URL 直开项 → **内置页面匹配（在标签页之前）** → 标签页 → 书签 → 历史记录 → **网页搜索（固定最后）**。扩展条目只加数据行，不改排序逻辑。
 - **截图**：`captureVisibleTab` 在页面 `complete` 或 tab 激活后 500ms 抓取，jpeg quality 20。**只能抓当前活动 tab**——非活动 tab 从一开始就没有缩略图，回退 favicon 大图，属设计限制不是 bug。缓存用内存 `Map` + `chrome.storage.session`（`SCREENSHOT_KEY`）持久化，上限 20 条（`MAX_SCREENSHOT_CACHE`）以控制 session 占用；`getAllTabs()` 读截图前先 `restoreScreenshotCache()`，worker 休眠重启后截图不丢；`onRemoved` 同时清内存与 session。`chrome://` 等受限页抛错被 try/catch 吞掉。
@@ -78,5 +78,5 @@ Review 阶段的规则见 `CODING_STANDARDS.md`（渲染安全、异步数据流
 
 - `captureVisibleTab` 只能截当前可见标签页；`chrome://`、扩展页、`data:` 等受限页抛错后回退 favicon 大图，属预期行为。
 - `Command + D` 需用户一次性在 `chrome://extensions/shortcuts` 手动绑定 `Open the search panel` = ⌘D（Chrome 平台限制，扩展无法自动绑定，也无法从代码设置）；未绑定时 `Cmd+D` 仍是浏览器书签。
-- 书签结果 URL 命中已打开 tab 时走 `SWITCH_OR_OPEN_URL` 直接切换；匹配基于规范化 URL（去 hash/尾斜杠/大小写），query 不同不误切。
+- 书签结果 URL 命中已打开 tab 时走 `SWITCH_OR_OPEN_URL` 直接切换；匹配基于规范化 URL（去 hash/尾斜杠/大小写），query 不同不误切。非从本扩展书签项打开、且首次 URL 未命中书签的 pathname 路由 SPA，后续 URL 变化不会再自动落锁（没有显式 provenance，也无法从变换后的 URL 反推原始书签）。
 - 只能固定切换器里出现的 tab；**搜索结果里的 tab 不支持固定**（固定入口只在切换器卡片上）。固定按 URL 语义保存，关闭再打开仍保持固定。

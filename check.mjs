@@ -80,6 +80,8 @@ const chrome = {
   },
   tabs: {
     query: (_a, cb) => cb && cb([]),
+    create: (_p, cb) => cb && cb({id: 999}),
+    onCreated: {addListener() {}},
     onUpdated: {addListener() {}},
     onActivated: {addListener() {}},
     onRemoved: {addListener() {}},
@@ -585,8 +587,10 @@ try {
         onChanged: {addListener() {}},
       },
       tabs: {
+        onCreated: {addListener() {}},
         onUpdated: {addListener() {}}, onActivated: {addListener() {}}, onRemoved: {addListener() {}},
         query: (_q, cb) => cb([{id: 7, url: 'https://a.com', windowId: 1, active: true}]),
+        create: (_p, cb) => cb && cb({id: 999}),
         update(tabId, _opts, cb) {
           if (tabId === 999) {
             cch.lastError = {message: 'No tab with id: 999'}
@@ -971,10 +975,20 @@ const SRC_AGENTS = fs.readFileSync(path.join(ROOT, 'AGENTS.md'), 'utf8')
     SRC_STYLE.includes('#switcher-filter') && SRC_STYLE.includes('.fav-pin') && SRC_STYLE.includes('.tab-empty'))
 }
 
-/** background.js 沙箱：可注入 favorites、可模拟 sync.get 无返回值的旧夹具 */
-const backgroundHarness = ({tabs = [], favorites = [], brokenSyncGet = false} = {}) => {
+/** background.js 沙箱：可注入 favorites、书签树、有状态 session，并模拟 tabs 事件与队列收敛 */
+const backgroundHarness = ({tabs = [], favorites = [], brokenSyncGet = false, bookmarkNodes = []} = {}) => {
   let onMessage = null
+  let onCreated = null
+  let onUpdated = null
+  let onRemoved = null
   const store = {favoriteTabUrls: favorites.slice()}
+  const sessionStore = {}
+  const liveTabs = tabs.map((t) => ({...t}))
+  let nextTabId = Math.max(0, ...liveTabs.map((t) => Number(t.id) || 0)) + 1
+  const cloneSession = (key) => {
+    const v = sessionStore[key]
+    return v && typeof v === 'object' ? {...v} : v
+  }
   const cch = {
     lastError: undefined,
     onMessage: {addListener(fn) { onMessage = fn }},
@@ -993,21 +1007,52 @@ const backgroundHarness = ({tabs = [], favorites = [], brokenSyncGet = false} = 
         },
         set: (obj, cb) => { Object.assign(store, obj); if (cb) cb(); return Promise.resolve() },
       },
-      session: {get: () => Promise.resolve({}), set: () => Promise.resolve()},
+      session: {
+        // 返回浅拷贝以对齐 chrome.storage.session.get 的快照语义
+        get: (key) => Promise.resolve(typeof key === 'string'
+          ? (key in sessionStore ? {[key]: cloneSession(key)} : {})
+          : Object.fromEntries(Object.keys(sessionStore).map((k) => [k, cloneSession(k)]))),
+        set: (obj) => { Object.assign(sessionStore, obj); return Promise.resolve() },
+      },
       onChanged: {addListener() {}},
     },
     tabs: {
-      onUpdated: {addListener() {}}, onActivated: {addListener() {}}, onRemoved: {addListener() {}},
-      query: (_q, cb) => {
-        const list = tabs.map((t) => ({...t}))
+      onCreated: {addListener(fn) { onCreated = fn }},
+      onUpdated: {addListener(fn) { onUpdated = fn }},
+      onActivated: {addListener() {}},
+      onRemoved: {addListener(fn) { onRemoved = fn }},
+      // 异步返回且在实际读取时取 liveTabs：对齐真实 chrome.tabs.query 与 onRemoved 的时序
+      query: (_q, cb) => Promise.resolve().then(() => {
+        const list = liveTabs.map((t) => ({...t}))
         if (cb) cb(list)
-        return Promise.resolve(list)
+        return list
+      }),
+      create: (props, cb) => {
+        const tab = {
+          id: nextTabId++, url: props.url, title: '',
+          active: true, index: liveTabs.length, windowId: 1,
+        }
+        liveTabs.push(tab)
+        if (cb) cb({...tab})
+        if (onCreated) onCreated({...tab})
+        return Promise.resolve({...tab})
       },
-      update: (tabId, _opts, cb) => cb && cb({id: tabId}),
-      get: (tabId, cb) => cb({id: tabId, windowId: 1}),
+      update: (tabId, opts, cb) => {
+        const tab = liveTabs.find((t) => t.id === tabId)
+        if (tab && opts && 'active' in opts) tab.active = !!opts.active
+        const res = tab ? {...tab} : undefined
+        if (cb) cb(res)
+        return Promise.resolve(res)
+      },
+      get: (tabId, cb) => {
+        const tab = liveTabs.find((t) => t.id === tabId) || {id: tabId, windowId: 1}
+        const res = {...tab}
+        if (cb) cb(res)
+        return Promise.resolve(res)
+      },
     },
     windows: {WINDOW_ID_CURRENT: 1, update() {}},
-    bookmarks: {getTree: (cb) => cb([]), search: () => Promise.resolve([])},
+    bookmarks: {getTree: (cb) => cb && cb(bookmarkNodes), search: () => Promise.resolve([])},
     history: {search: () => Promise.resolve([])},
     i18n: {getMessage: (k) => k},
   }
@@ -1017,12 +1062,27 @@ const backgroundHarness = ({tabs = [], favorites = [], brokenSyncGet = false} = 
   })
   vm.runInContext(SRC_BACKGROUND, c, {filename: 'background.js(test)'})
   return {
-    store,
+    store, sessionStore, liveTabs,
     ask: (request) => new Promise((resolve) => {
       // 未实现的 action 不回包时也要收敛，避免红阶段 top-level await 挂住
       const timer = setTimeout(() => resolve(undefined), 50)
       onMessage(request, {}, (r) => { clearTimeout(timer); resolve(r) })
     }),
+    flush: async () => { for (let i = 0; i < 30; i++) await Promise.resolve() },
+    fireCreated: (tab) => onCreated && onCreated(tab),
+    fireUpdated: (tabId, changeInfo, tab) => onUpdated && onUpdated(tabId, changeInfo, tab),
+    fireRemoved: (tabId, info) => {
+      const idx = liveTabs.findIndex((t) => t.id === tabId)
+      if (idx >= 0) liveTabs.splice(idx, 1)
+      if (onRemoved) onRemoved(tabId, info || {})
+    },
+    setTabUrl: (tabId, url, title) => {
+      const tab = liveTabs.find((t) => t.id === tabId)
+      if (!tab) return null
+      if (url !== undefined) tab.url = url
+      if (title !== undefined) tab.title = title
+      return {...tab}
+    },
   }
 }
 
@@ -1060,6 +1120,221 @@ await safeOkAsync('NEW-03: sync.get 无返回值时 GET_TABS 仍正常（旧夹�
   const r = await bg.ask({action: 'GET_TABS'})
   return [r.tabs.length === 3 && r.tabs.every((t) => t.favorite === false), `n=${r.tabs?.length}`]
 })
+
+// ---- 10e. PIN-01~14：SPA 路由下书签名锁定（显式 provenance + 规范化自动落锁）----
+const PIN_BOOKMARK = {title: '我的工作台', url: 'https://app.example.com/'}
+
+/** 模拟「点书签打开 → SPA 改 URL/title → 打开切换器」完整链路 */
+const runSpaScenario = async (spaUrl, spaTitle) => {
+  const bg = backgroundHarness({bookmarkNodes: [PIN_BOOKMARK]})
+  const open = await bg.ask({action: 'SWITCH_OR_OPEN_URL', url: PIN_BOOKMARK.url, bookmarkTitle: PIN_BOOKMARK.title})
+  const tab = bg.liveTabs[bg.liveTabs.length - 1]
+  if (!tab) return {open, title: null, pinned: null, pageTitle: null}
+  const changed = bg.setTabUrl(tab.id, spaUrl, spaTitle)
+  bg.fireUpdated(tab.id, {url: spaUrl, status: 'complete'}, changed)
+  await bg.flush()
+  const r = await bg.ask({action: 'GET_TABS'})
+  return {
+    open,
+    title: r?.tabs?.[0]?.bookmarkTitle ?? null,
+    pageTitle: r?.tabs?.[0]?.title ?? null,
+    pinned: bg.sessionStore.tabBookmarkTitles?.[String(tab.id)] ?? null,
+  }
+}
+
+await safeOkAsync('PIN-01: 书签打开后 SPA 改 hash 与标题仍显示书签名', async () => {
+  const r = await runSpaScenario('https://app.example.com/#/dashboard', 'Dashboard')
+  return [
+    r.title === '我的工作台' && r.pinned === '我的工作台' && r.pageTitle === 'Dashboard',
+    JSON.stringify(r),
+  ]
+})
+
+await safeOkAsync('PIN-02: SPA 改 pathname 路由仍显示书签名（显式 provenance）', async () => {
+  const r = await runSpaScenario('https://app.example.com/workspace/42', 'Workspace 42')
+  return [
+    r.title === '我的工作台' && r.pinned === '我的工作台' && r.pageTitle === 'Workspace 42',
+    JSON.stringify(r),
+  ]
+})
+
+safeOk('PIN-03: search-ui.js bookmark 项带 bookmarkTitle，history 项不带', () => {
+  sentMessages.length = 0
+  openCalls.length = 0
+  const self = {
+    items: [{type: 'bookmark', title: ' 我的工作台 ', url: 'https://app.example.com/'}],
+    selectedIndex: 0, safeUrl: SearchUI.prototype.safeUrl, hide() {},
+  }
+  SearchUI.prototype.executeAction.call(self)
+  const bm = sentMessages.find((m) => m.action === 'SWITCH_OR_OPEN_URL')
+  sentMessages.length = 0
+  self.items = [{type: 'history', title: '历史页', url: 'https://h.com/x'}]
+  SearchUI.prototype.executeAction.call(self)
+  const hist = sentMessages.find((m) => m.action === 'SWITCH_OR_OPEN_URL')
+  return [
+    !!bm && bm.bookmarkTitle === '我的工作台' && !!hist && !('bookmarkTitle' in hist),
+    `bm=${JSON.stringify(bm)} hist=${JSON.stringify(hist)}`,
+  ]
+})
+
+await safeOkAsync('PIN-04: onUpdated(status:complete) 对未锁定 tab 按书签 URL 自动落锁', async () => {
+  const bg = backgroundHarness({
+    tabs: [{id: 1, url: 'https://a.com', title: 'A'}],
+    bookmarkNodes: [{title: '站点A', url: 'https://a.com'}],
+  })
+  bg.fireUpdated(1, {status: 'complete'}, {...bg.liveTabs[0]})
+  await bg.flush()
+  return [
+    bg.sessionStore.tabBookmarkTitles?.['1'] === '站点A',
+    `pinned=${JSON.stringify(bg.sessionStore.tabBookmarkTitles)}`,
+  ]
+})
+
+await safeOkAsync('PIN-05: onCreated 对命中书签的 tab 自动落锁', async () => {
+  const bg = backgroundHarness({bookmarkNodes: [{title: '站点A', url: 'https://a.com'}]})
+  bg.fireCreated({id: 5, url: 'https://a.com'})
+  await bg.flush()
+  return [
+    bg.sessionStore.tabBookmarkTitles?.['5'] === '站点A',
+    `pinned=${JSON.stringify(bg.sessionStore.tabBookmarkTitles)}`,
+  ]
+})
+
+await safeOkAsync('PIN-06: 尾斜杠差异 https://a.com 书签 ↔ https://a.com/ tab 命中', async () => {
+  const bg = backgroundHarness({
+    tabs: [{id: 1, url: 'https://a.com/', title: 'A', lastAccessed: 100}],
+    bookmarkNodes: [{title: '站点A', url: 'https://a.com'}],
+  })
+  const r = await bg.ask({action: 'GET_TABS'})
+  return [
+    r?.tabs?.[0]?.bookmarkTitle === '站点A' && bg.sessionStore.tabBookmarkTitles?.['1'] === '站点A',
+    `title=${r?.tabs?.[0]?.bookmarkTitle} pinned=${JSON.stringify(bg.sessionStore.tabBookmarkTitles)}`,
+  ]
+})
+
+await safeOkAsync('PIN-07: 同域名多书签按路径区分，/other 不套 origin 兜底', async () => {
+  const bg = backgroundHarness({
+    tabs: [
+      {id: 1, url: 'https://a.com', title: 'Home', lastAccessed: 300},
+      {id: 2, url: 'https://a.com/settings', title: 'Settings', lastAccessed: 200},
+      {id: 3, url: 'https://a.com/other', title: 'Other', lastAccessed: 100},
+    ],
+    bookmarkNodes: [{title: '工作台', url: 'https://a.com'}, {title: '设置', url: 'https://a.com/settings'}],
+  })
+  const r = await bg.ask({action: 'GET_TABS'})
+  const byId = Object.fromEntries((r?.tabs || []).map((t) => [t.id, t.bookmarkTitle]))
+  return [
+    byId[1] === '工作台' && byId[2] === '设置' && byId[3] === null &&
+    !('3' in (bg.sessionStore.tabBookmarkTitles || {})),
+    JSON.stringify(byId),
+  ]
+})
+
+await safeOkAsync('PIN-08: 同站多 hash 书签互不覆盖', async () => {
+  const bg = backgroundHarness({
+    tabs: [
+      {id: 1, url: 'https://a.com/#/a', title: 'Page A', lastAccessed: 200},
+      {id: 2, url: 'https://a.com/#/b', title: 'Page B', lastAccessed: 100},
+    ],
+    bookmarkNodes: [{title: 'A页', url: 'https://a.com/#/a'}, {title: 'B页', url: 'https://a.com/#/b'}],
+  })
+  const r = await bg.ask({action: 'GET_TABS'})
+  const byId = Object.fromEntries((r?.tabs || []).map((t) => [t.id, t.bookmarkTitle]))
+  return [byId[1] === 'A页' && byId[2] === 'B页', JSON.stringify(byId)]
+})
+
+await safeOkAsync('PIN-09: query 不同不命中书签', async () => {
+  const bg = backgroundHarness({
+    tabs: [
+      {id: 1, url: 'https://a.com/?tab=1', title: 'L1', lastAccessed: 200},
+      {id: 2, url: 'https://a.com/?tab=2', title: 'L2', lastAccessed: 100},
+    ],
+    bookmarkNodes: [{title: '列表1', url: 'https://a.com/?tab=1'}],
+  })
+  const r = await bg.ask({action: 'GET_TABS'})
+  const byId = Object.fromEntries((r?.tabs || []).map((t) => [t.id, t.bookmarkTitle]))
+  return [byId[1] === '列表1' && byId[2] === null, JSON.stringify(byId)]
+})
+
+await safeOkAsync('PIN-10: 第 6 名及以后 tab 也通过 GET_TABS 落锁', async () => {
+  const tabs = []
+  const bookmarkNodes = []
+  for (let i = 1; i <= 7; i++) {
+    tabs.push({id: i, url: `https://a.com/p${i}`, title: `P${i}`, lastAccessed: 900 - i * 100})
+    bookmarkNodes.push({title: `书签${i}`, url: `https://a.com/p${i}`})
+  }
+  const bg = backgroundHarness({tabs, bookmarkNodes})
+  const r = await bg.ask({action: 'GET_TABS'})
+  return [
+    r?.tabs?.length === 5 && bg.sessionStore.tabBookmarkTitles?.['7'] === '书签7' &&
+    Object.keys(bg.sessionStore.tabBookmarkTitles || {}).length === 7,
+    `shown=${r?.tabs?.length} pinned=${JSON.stringify(bg.sessionStore.tabBookmarkTitles)}`,
+  ]
+})
+
+await safeOkAsync('PIN-11: GET_ALL_TABS 与 SEARCH 查询侧也补齐落锁', async () => {
+  const nodes = [{title: '站点A', url: 'https://a.com'}]
+  const bg1 = backgroundHarness({tabs: [{id: 1, url: 'https://a.com', title: 'A'}], bookmarkNodes: nodes})
+  const all = await bg1.ask({action: 'GET_ALL_TABS'})
+  const bg2 = backgroundHarness({tabs: [{id: 2, url: 'https://a.com', title: 'A'}], bookmarkNodes: nodes})
+  const searched = await bg2.ask({action: 'SEARCH', query: '站点A'})
+  return [
+    all?.tabs?.[0]?.bookmarkTitle === '站点A' && bg1.sessionStore.tabBookmarkTitles?.['1'] === '站点A' &&
+    searched?.tabs?.[0]?.bookmarkTitle === '站点A' && bg2.sessionStore.tabBookmarkTitles?.['2'] === '站点A',
+    `all=${JSON.stringify(bg1.sessionStore.tabBookmarkTitles)} search=${JSON.stringify(bg2.sessionStore.tabBookmarkTitles)}`,
+  ]
+})
+
+await safeOkAsync('PIN-12: 已有锁不被自动落锁覆盖；显式 provenance 可纠正锁', async () => {
+  const bg = backgroundHarness({
+    tabs: [{id: 1, url: 'https://a.com', title: 'A', lastAccessed: 100}],
+    bookmarkNodes: [{title: '站点A', url: 'https://a.com'}],
+  })
+  bg.sessionStore.tabBookmarkTitles = {'1': '自定义锁'}
+  const before = await bg.ask({action: 'GET_TABS'})
+  const kept = before?.tabs?.[0]?.bookmarkTitle === '自定义锁' &&
+    bg.sessionStore.tabBookmarkTitles?.['1'] === '自定义锁'
+  const switched = await bg.ask({action: 'SWITCH_OR_OPEN_URL', url: 'https://a.com', bookmarkTitle: '站点A'})
+  const after = await bg.ask({action: 'GET_TABS'})
+  const corrected = switched?.switched === true && after?.tabs?.[0]?.bookmarkTitle === '站点A' &&
+    bg.sessionStore.tabBookmarkTitles?.['1'] === '站点A'
+  return [kept && corrected, `kept=${kept} corrected=${corrected}`]
+})
+
+await safeOkAsync('PIN-13: onRemoved 清理 + 与 GET_TABS/onUpdated 并发不丢失/不复活', async () => {
+  const bg = backgroundHarness({
+    tabs: [
+      {id: 1, url: 'https://a.com', title: 'A', lastAccessed: 300},
+      {id: 2, url: 'https://b.com', title: 'B', lastAccessed: 200},
+    ],
+    bookmarkNodes: [{title: '站点A', url: 'https://a.com'}, {title: '站点B', url: 'https://b.com'}],
+  })
+  const tab1 = {...bg.liveTabs[0]}
+  const tab2 = {...bg.liveTabs[1]}
+  // 先并发触发 onUpdated 与 GET_TABS：两者经同一队列落锁且不丢失
+  await Promise.all([
+    Promise.resolve().then(() => bg.fireUpdated(1, {status: 'complete'}, tab1)),
+    bg.ask({action: 'GET_TABS'}),
+  ])
+  await bg.flush()
+  const bothPinned = bg.sessionStore.tabBookmarkTitles?.['1'] === '站点A' &&
+    bg.sessionStore.tabBookmarkTitles?.['2'] === '站点B'
+  // onRemoved 与 onUpdated/GET_TABS 并发：删除后不得被并发查询复活，另一 tab 锁不丢
+  await Promise.all([
+    Promise.resolve().then(() => bg.fireRemoved(1)),
+    Promise.resolve().then(() => bg.fireUpdated(2, {status: 'complete'}, tab2)),
+    bg.ask({action: 'GET_TABS'}),
+  ])
+  await bg.flush()
+  const cleaned = bothPinned && !('1' in (bg.sessionStore.tabBookmarkTitles || {})) &&
+    bg.sessionStore.tabBookmarkTitles?.['2'] === '站点B'
+  return [bothPinned && cleaned,
+    `bothPinned=${bothPinned} cleaned=${cleaned} pinned=${JSON.stringify(bg.sessionStore.tabBookmarkTitles)}`]
+})
+
+safeOk('PIN-14: AGENTS.md 存储键清单含 TAB_BOOKMARK_KEY 与 SCREENSHOT_KEY', () =>
+  SRC_AGENTS.includes('TAB_BOOKMARK_KEY') && SRC_AGENTS.includes('SCREENSHOT_KEY') &&
+  SRC_AGENTS.includes('tabBookmarkTitles') && SRC_AGENTS.includes('screenshotCache'))
 
 safeOk('NEW-03: 固定星标点击阻止冒泡且不切 tab', () => {
   const h = contentHarness({tabs: [{id: 1, title: 'A', url: 'https://a.com', favorite: false}]})
@@ -1240,7 +1515,7 @@ safeOk('COMMAND-03: background onCommand 同时分发 switch-tabs 与 open-searc
     chrome: {
       runtime: cch,
       storage: {sync: {get: (_k, cb) => cb && cb({})}, onChanged: {addListener() {}}, session: {get: () => Promise.resolve({}), set: () => Promise.resolve()}},
-      tabs: {query: (_q, cb) => cb && cb([{id: 7}]), sendMessage: (id, msg) => sentTo.push(msg), onUpdated: {addListener() {}}, onActivated: {addListener() {}}, onRemoved: {addListener() {}}, update: () => {}, get: () => {}, create: () => {}},
+      tabs: {query: (_q, cb) => cb && cb([{id: 7}]), sendMessage: (id, msg) => sentTo.push(msg), onCreated: {addListener() {}}, onUpdated: {addListener() {}}, onActivated: {addListener() {}}, onRemoved: {addListener() {}}, update: () => {}, get: () => {}, create: () => {}},
       bookmarks: {getTree: (cb) => cb && cb([]), search: () => Promise.resolve([])},
       history: {search: () => Promise.resolve([])},
       commands: {onCommand: {addListener(fn) { handler = fn }}},
