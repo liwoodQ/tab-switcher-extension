@@ -369,6 +369,7 @@ const findEl = (root, sel) => {
   }
   return null
 }
+let lastFocused = null
 const makeEl = (tag = 'div') => {
   // 真实 DOM 里 className 与 classList 是同一份状态：统一在 classes Set 维护
   const classes = new Set()
@@ -400,7 +401,10 @@ const makeEl = (tag = 'div') => {
     getElementById(id) { return findEl(this, `#${id}`) },
     querySelector(sel) { return findEl(this, sel) || makeEl() },
     attachShadow() { this.shadowRoot = makeEl('shadow'); return this.shadowRoot },
-    scrollIntoView() {}, focus() {}, blur() {}, contains() { return false },
+    scrollIntoView() {},
+    focus() { lastFocused = this },
+    blur() { if (lastFocused === this) lastFocused = null },
+    contains() { return false },
   }
   return el
 }
@@ -409,8 +413,14 @@ const keyEvent = (key, extra = {}) => Object.assign({
   preventDefault() { this.defaultPrevented = true },
 }, extra)
 
+const sampleTabs = [
+  {id: 1, title: 'Alpha', url: 'https://a.com', active: true, lastAccessed: 300},
+  {id: 2, title: 'Beta', url: 'https://b.com', lastAccessed: 200},
+  {id: 3, title: 'Gamma', url: 'https://g.com', lastAccessed: 100},
+]
+
 /** 加载 content.js（可选一并加载 search-ui.js），提供可观测的 chrome / DOM 桩 */
-const contentHarness = ({tabs = [], lastError, loadSearchUI = false, switchOk = true, favorites = []} = {}) => {
+const contentHarness = ({tabs = [], lastError, loadSearchUI = false, switchOk = true, favorites = [], onGetTabs = ''} = {}) => {
   const sent = []
   const windowListeners = {}
   let onMessage = null
@@ -422,6 +432,7 @@ const contentHarness = ({tabs = [], lastError, loadSearchUI = false, switchOk = 
       sent.push(msg)
       if (typeof cb !== 'function') return
       if (msg.action === 'GET_TABS') {
+        if (onGetTabs) vm.runInContext(onGetTabs, c)
         cch.lastError = lastError
         cb({tabs})
         cch.lastError = undefined
@@ -478,6 +489,7 @@ const contentHarness = ({tabs = [], lastError, loadSearchUI = false, switchOk = 
     fireWindow: (type) => (windowListeners[type] || []).forEach((fn) => fn()),
     fireDocument: (type, ev) => (documentMock.listeners[type] || []).forEach((fn) => fn(ev)),
     setHidden: (v) => { documentMock.hidden = !!v },
+    focused: () => lastFocused,
   }
 }
 
@@ -662,10 +674,10 @@ const SRC_SEARCH_CSS = fs.readFileSync(path.join(ROOT, 'search.css'), 'utf8')
     !/\.innerHTML\s*=/.test(SRC_OPTIONS))
   safeOk('FUNC-06: options.html 含 .status.error 红色样式', () =>
     /\.status\.error\s*\{[^}]*#b91c1c[^}]*#fef2f2/.test(SRC_HTML))
-  safeOk('UX-03: search.css 含遮罩样式与限定作用域的 .hidden 规则', () =>
-    /#search-backdrop\s*\{[^}]*position:\s*fixed/.test(SRC_SEARCH_CSS) &&
-    /z-index:\s*2147483646/.test(SRC_SEARCH_CSS) &&
-    /#search-backdrop\.hidden\s*,\s*#search-container\.hidden\s*\{[^}]*display:\s*none\s*!important/.test(SRC_SEARCH_CSS) &&
+  safeOk('UX-03: search.css 已移除遮罩且保留限定作用域 .hidden', () =>
+    !SRC_SEARCH_CSS.includes('#search-backdrop') &&
+    !/z-index:\s*2147483646/.test(SRC_SEARCH_CSS) &&
+    /#search-container\.hidden\s*\{[^}]*display:\s*none\s*!important/.test(SRC_SEARCH_CSS) &&
     !/(?:^|\n)\s*\.hidden\s*\{/.test(SRC_SEARCH_CSS))
 }
 
@@ -872,12 +884,13 @@ safeOk('FUNC-08: event.repeat 不触发切换/搜索', () => {
   return [calls === 0 && h.run('isOverlayVisible') === false, `calls=${calls}`]
 })
 
-/** search-ui.js 沙箱：可观测遮罩点击与扩展失效守卫 */
-const searchUIHarness = ({alive = 'yes', tabs = [], recentTerms = []} = {}) => {
+/** search-ui.js 沙箱：可观测 document 监听与搜索请求 */
+const searchUIHarness = ({tabs = [], recentTerms = []} = {}) => {
   const root = makeEl('div')
   const sent = []
   const opens = []
   const sessionStore = {recentSearchTerms: recentTerms.slice()}
+  const documentListeners = {}
   const chromeMock = {
     id: 'fake',
     runtime: {
@@ -898,7 +911,7 @@ const searchUIHarness = ({alive = 'yes', tabs = [], recentTerms = []} = {}) => {
     chrome: chromeMock,
     document: {
       createElement: (tag) => makeEl(tag), createElementNS: () => makeEl(),
-      addEventListener() {}, body: root,
+      addEventListener(type, fn) { (documentListeners[type] ||= []).push(fn) }, body: root,
     },
     console,
     window: {focus() {}, open: (...args) => opens.push(args), addEventListener() {}},
@@ -907,39 +920,93 @@ const searchUIHarness = ({alive = 'yes', tabs = [], recentTerms = []} = {}) => {
     setTimeout, clearTimeout,
   })
   vm.runInContext(SRC_SHARED, c, {filename: 'shared.js(test)'})
-  if (alive === 'yes' || alive === 'dead') {
-    vm.runInContext(`var aliveFlag = ${alive === 'yes'}; function isExtensionAlive() { return aliveFlag }`, c)
-  }
   vm.runInContext(SRC_SEARCH_UI, c, {filename: 'search-ui.js(test)'})
   const ui = vm.runInContext('new SearchUI(document.body)', c)
   return {
-    root, ui, sent, opens, sessionStore,
-    backdrop: () => root.children.find((el) => el.id === 'search-backdrop'),
-    setAlive: (v) => vm.runInContext(`aliveFlag = ${!!v}`, c),
+    root, ui, sent, opens, sessionStore, documentListeners,
+    fireDocument: (type, ev) => (documentListeners[type] || []).forEach((fn) => fn(ev)),
   }
 }
 
-safeOk('UX-03: 遮罩创建并随 show/hide 切换 hidden', () => {
+safeOk('UX-03: 搜索面板不创建遮罩元素', () => {
   const h = searchUIHarness()
-  const backdrop = h.backdrop()
-  if (!backdrop) return [false, '未创建 #search-backdrop']
-  const initial = backdrop.classList.contains('hidden')
-  h.ui.show()
-  const shown = !backdrop.classList.contains('hidden') && h.ui.isVisible === true
-  backdrop.listeners.click[0]()
-  const closed = h.ui.isVisible === false && backdrop.classList.contains('hidden')
-  return [initial && shown && closed, `initial=${initial} shown=${shown} closed=${closed}`]
+  return [
+    h.root.children.every((el) => el.id !== 'search-backdrop') && !SRC_SEARCH_UI.includes('search-backdrop'),
+    `children=${h.root.children.map((el) => el.id).join(',')}`,
+  ]
 })
 
-safeOk('UX-03: 扩展失效时遮罩点击不关闭，无 isExtensionAlive 时不抛错', () => {
-  const dead = searchUIHarness({alive: 'dead'})
-  dead.ui.show()
-  dead.backdrop().listeners.click[0]()
-  const missing = searchUIHarness({alive: 'missing'})
-  missing.ui.show()
-  missing.backdrop().listeners.click[0]()
-  return [dead.ui.isVisible === true && missing.ui.isVisible === false,
-    `dead=${dead.ui.isVisible} missing=${missing.ui.isVisible}`]
+safeOk('UX-03: 扩展失效时 document ESC 不关闭搜索且不抛错', () => {
+  const h = contentHarness({loadSearchUI: true})
+  h.run('initOverlay()')
+  h.run('toggleSearchUI()')
+  h.run('isExtensionAlive = () => false')
+  const ev = keyEvent('Escape')
+  h.fireDocument('keydown', ev)
+  return [
+    h.run('searchUI.isVisible') === true && ev.defaultPrevented !== true,
+    `visible=${h.run('searchUI.isVisible')} prevented=${ev.defaultPrevented}`,
+  ]
+})
+
+safeOk('UX-03: 任意焦点下 Escape 关闭搜索面板', () => {
+  const h = contentHarness({tabs: sampleTabs, loadSearchUI: true})
+  h.run('initOverlay()')
+  h.run('toggleSearchUI()')
+  h.run('document.body.focus()')
+  const focusedOutside = h.focused() !== h.run('searchUI.input')
+  const ev = keyEvent('Escape')
+  h.fireDocument('keydown', ev)
+  const visible = h.run('searchUI.isVisible')
+  return [
+    focusedOutside && visible === false &&
+    h.run('searchUI.container.classList.contains("hidden")') === true &&
+    ev.defaultPrevented === true && !h.sent.some((m) => m.action === 'SWITCH_TAB'),
+    `focusOutside=${focusedOutside} visible=${visible} prevented=${ev.defaultPrevented}`,
+  ]
+})
+
+safeOk('UX-03: 搜索面板 Escape 单一入口（input 级无重复监听，SearchUI 不自行注册 document 监听）', () => {
+  const h = searchUIHarness()
+  const inputEsc = (h.ui.input.listeners.keydown || []).some((fn) => fn.toString().includes('Escape'))
+  return [
+    !SRC_SEARCH_UI.includes("e.key === 'Escape'") &&
+    !('keydown' in h.documentListeners) && !inputEsc,
+    `inputEsc=${inputEsc} documentListeners=${Object.keys(h.documentListeners).join(',')}`,
+  ]
+})
+
+safeOk('UX-03: 搜索 ESC 与切换器 ESC 优先级/互斥', () => {
+  const h = contentHarness({tabs: sampleTabs, loadSearchUI: true})
+  h.run('initOverlay()')
+  h.run('toggleSearchUI()')
+  h.sent.length = 0
+  h.fireDocument('keydown', keyEvent('Escape'))
+  const searchClosed = h.run('searchUI.isVisible') === false && h.run('isOverlayVisible') === false &&
+    !h.sent.some((m) => m.action === 'SWITCH_TAB')
+  h.run('lastSwitchToggleAt = 0')
+  h.run('handleKeydown')(keyEvent('e', {code: 'KeyE', altKey: true}))
+  const switchShown = h.run('isOverlayVisible') === true && h.run('searchUI.isVisible') === false
+  h.sent.length = 0
+  h.fireDocument('keydown', keyEvent('Escape'))
+  const switchClosed = h.run('isOverlayVisible') === false &&
+    h.run('searchUI.isVisible') === false && !h.sent.some((m) => m.action === 'SWITCH_TAB')
+  return [
+    searchClosed && switchShown && switchClosed,
+    `searchClosed=${searchClosed} switchShown=${switchShown} switchClosed=${switchClosed}`,
+  ]
+})
+
+safeOk('清理: 切换器打开途中切到搜索，过期 GET_TABS 不叠加', () => {
+  const h = contentHarness({tabs: sampleTabs, loadSearchUI: true, onGetTabs: 'toggleSearchUI()'})
+  h.run('initOverlay()')
+  h.run('toggleSearchUI()')
+  h.run('showSwitcher()')
+  return [
+    h.run('isOverlayVisible') === false && h.run('searchUI.isVisible') === true &&
+    h.container().classList.contains('hidden'),
+    `switcher=${h.run('isOverlayVisible')} search=${h.run('searchUI.isVisible')}`,
+  ]
 })
 
 safeOk('UX-05: blur/visibilitychange 关闭两套 UI 且不切 tab', () => {
@@ -965,14 +1032,16 @@ const SRC_AGENTS = fs.readFileSync(path.join(ROOT, 'AGENTS.md'), 'utf8')
 {
   const en = JSON.parse(fs.readFileSync(path.join(ROOT, '_locales/en/messages.json'), 'utf8'))
   const zh = JSON.parse(fs.readFileSync(path.join(ROOT, '_locales/zh_CN/messages.json'), 'utf8'))
-  const newKeys = ['favoriteToggle', 'switcherFilterPlaceholder', 'switcherNoMatch', 'searchAgain', 'shortcutConflict']
-  ok('批次B: 五个新 i18n 键 en/zh 双写且 en 无 CJK',
-    newKeys.every((k) => !!en[k]?.message && !!zh[k]?.message && !/[\u4e00-\u9fff]/.test(en[k].message)))
+  const newKeys = ['favoriteToggle', 'searchAgain', 'shortcutConflict']
+  ok('批次B: 三个留存 i18n 键 en/zh 双写且 en 无 CJK，过滤键已删除',
+    newKeys.every((k) => !!en[k]?.message && !!zh[k]?.message && !/[\u4e00-\u9fff]/.test(en[k].message)) &&
+    !('switcherFilterPlaceholder' in en) && !('switcherNoMatch' in en) &&
+    !('switcherFilterPlaceholder' in zh) && !('switcherNoMatch' in zh))
   ok('批次B: AGENTS.md 记录 TOGGLE_FAVORITE 与搜索结果不可固定的限制',
     SRC_AGENTS.includes('TOGGLE_FAVORITE') &&
     /搜索结果[\s\S]{0,80}固定/.test(SRC_AGENTS))
-  safeOk('NEW-02: style.css 含过滤框/固定星标/空结果样式', () =>
-    SRC_STYLE.includes('#switcher-filter') && SRC_STYLE.includes('.fav-pin') && SRC_STYLE.includes('.tab-empty'))
+  safeOk('清理: style.css 无过滤框/空结果样式但保留固定星标', () =>
+    !SRC_STYLE.includes('#switcher-filter') && !SRC_STYLE.includes('.tab-empty') && SRC_STYLE.includes('.fav-pin'))
 }
 
 /** background.js 沙箱：可注入 favorites、书签树、有状态 session，并模拟 tabs 事件与队列收敛 */
@@ -1085,12 +1154,6 @@ const backgroundHarness = ({tabs = [], favorites = [], brokenSyncGet = false, bo
     },
   }
 }
-
-const sampleTabs = [
-  {id: 1, title: 'Alpha', url: 'https://a.com', active: true, lastAccessed: 300},
-  {id: 2, title: 'Beta', url: 'https://b.com', lastAccessed: 200},
-  {id: 3, title: 'Gamma', url: 'https://g.com', lastAccessed: 100},
-]
 
 await safeOkAsync('NEW-03: GET_TABS 固定项优先且带 favorite 标记', async () => {
   const bg = backgroundHarness({tabs: sampleTabs, favorites: ['https://b.com/']})
@@ -1352,51 +1415,51 @@ safeOk('NEW-03: 固定星标点击阻止冒泡且不切 tab', () => {
   ]
 })
 
-safeOk('NEW-02: 过滤框存在且 applyFilter 同时更新 tabsList 与 DOM', () => {
+safeOk('清理: 切换器不创建过滤框且无 applyFilter/filterQuery', () => {
   const h = contentHarness({tabs: sampleTabs})
   h.run('initOverlay()')
   h.run('showSwitcher()')
-  const input = h.run('overlayElement.shadowRoot.getElementById("switcher-filter")')
-  h.run('applyFilter')('beta')
-  const titles = h.run('tabsList.map(t => t.title)').join(',')
-  const cards = h.run('overlayElement.shadowRoot.getElementById("switcher-list").children.length')
   return [
-    !!input && h.run('filterQuery') === 'beta' && titles === 'Beta' && cards === 1,
-    `titles=${titles} cards=${cards}`,
+    h.run('overlayElement.shadowRoot.getElementById("switcher-filter")') === null &&
+    !SRC_CONTENT.includes('applyFilter') && !SRC_CONTENT.includes('filterQuery') &&
+    !SRC_CONTENT.includes('switcher-filter'),
+    `filterEl=${h.run('overlayElement.shadowRoot.getElementById("switcher-filter")')}`,
   ]
 })
 
-safeOk('NEW-02: 过滤后 Enter/点击切正确 tab，空结果不发消息', () => {
+safeOk('清理: 无过滤框后按默认选中项 Enter 切换正常', () => {
   const h = contentHarness({tabs: sampleTabs})
   h.run('initOverlay()')
   h.run('showSwitcher()')
-  h.run('applyFilter')('gamma')
-  h.run('handleKeydown')(keyEvent('Enter'))
-  const switched = h.sent.some((m) => m.action === 'SWITCH_TAB' && m.tabId === 3)
-  h.sent.length = 0
-  h.run('applyFilter')('zzz')
-  const empty = h.run('overlayElement.shadowRoot.getElementById("switcher-list").children[0]')
-  h.run('handleKeydown')(keyEvent('Enter'))
+  const selected = h.run('selectedIndex')
+  const ev = keyEvent('Enter')
+  h.run('handleKeydown')(ev)
   return [
-    switched && empty.className === 'tab-empty' && !h.sent.some((m) => m.action === 'SWITCH_TAB'),
-    `switched=${switched} empty=${empty.className}`,
+    selected === 1 && h.sent.some((m) => m.action === 'SWITCH_TAB' && m.tabId === 2) &&
+    h.run('isOverlayVisible') === false && h.container().classList.contains('hidden') &&
+    ev.defaultPrevented === true,
+    `selected=${selected}`,
   ]
 })
 
-safeOk('NEW-02: Escape 先清过滤再关闭；keyup 在过滤态不切 tab', () => {
+safeOk('清理: 切换器 Escape 一次关闭且松开修饰键恢复正常切换', () => {
   const h = contentHarness({tabs: sampleTabs})
   h.run('initOverlay()')
-  h.run('showSwitcher()')
-  h.run('applyFilter')('beta')
-  h.run('handleKeydown')(keyEvent('Escape'))
-  const cleared = h.run('filterQuery') === '' && h.run('tabsList.length') === 3 && h.run('isOverlayVisible') === true
-  h.run('applyFilter')('beta')
-  h.sent.length = 0
+  h.run('lastSwitchToggleAt = 0')
+  h.run('handleKeydown')(keyEvent('e', {code: 'KeyE', altKey: true}))
+  const shown1 = h.run('isOverlayVisible')
   h.fireDocument('keyup', keyEvent('Alt'))
-  const suppressed = h.run('isOverlayVisible') === true && !h.sent.some((m) => m.action === 'SWITCH_TAB')
+  const switched = h.sent.some((m) => m.action === 'SWITCH_TAB' && m.tabId === 2)
+  h.run('lastSwitchToggleAt = 0')
+  h.run('handleKeydown')(keyEvent('e', {code: 'KeyE', altKey: true}))
+  const shown2 = h.run('isOverlayVisible')
+  h.sent.length = 0
   h.run('handleKeydown')(keyEvent('Escape'))
-  h.run('handleKeydown')(keyEvent('Escape'))
-  return [cleared && suppressed && h.run('isOverlayVisible') === false, `cleared=${cleared} suppressed=${suppressed}`]
+  return [
+    shown1 === true && switched && shown2 === true &&
+    h.run('isOverlayVisible') === false && !h.sent.some((m) => m.action === 'SWITCH_TAB'),
+    `shown1=${shown1} switched=${switched} shown2=${shown2}`,
+  ]
 })
 
 await safeOkAsync('NEW-04: 最近词写入 trim/去重/上限 10', async () => {

@@ -2,7 +2,24 @@
 
 > 仅保留最近 5 个版本；更早见 `docs/CHANGELOG-archive.md`，完整提交记录见 `git log`。最近更新：2026-12-23。
 
-## 当前版本：v1.1.24（修复 SPA 路由导致切换器书签名丢失，2026-12-23）
+## 当前版本：v1.1.25（移除搜索遮罩与切换器过滤框，修复任意焦点 ESC 关闭，2026-12-23）
+
+- 现象：搜索面板弹起时整页灰色遮罩挡住页面内容；焦点不在 `#search-input` 时按 Escape 关不掉搜索面板；切换器多了过滤输入框，与「按住唤出、方向键选择、松开即切」的简洁交互相冲突。
+- 根因：
+  - 搜索面板关闭有两条路径（input 级 Escape 与 `#search-backdrop` 点击遮罩）；焦点移出输入框后两条路径都收不到事件。
+  - 切换器在 v1.1.22 引入 `allTabs` / `filterQuery` / `#switcher-filter` / `applyFilter()`，Escape 与 keyup 都需按过滤态分支。
+  - `showSwitcher()` 的异步 `GET_TABS` 回调缺请求号守卫，在途期间切到搜索后旧回调仍会弹出切换器叠加。
+- 方案：
+  - `search-ui.js` / `search.css`：移除 `#search-backdrop` DOM、点击监听与遮罩样式；删除 input 级 Escape 分支；`show()` 在 `input.focus()` 前补 `window.focus()` 与 `hide()` 对称；保留 `#search-container.hidden` 限定作用域与玻璃拟态。
+  - `content.js`：`handleKeydown`（document capture）统一处理 Escape —— 切换器可见时一次关闭并 `return`，否则搜索面板可见时 `searchUI.hide()` 并 `return`，不依赖输入框焦点；`isExtensionAlive()` 入口守卫保留。
+  - `content.js` / `style.css` / `_locales`：移除 `#switcher-filter`、`allTabs`、`filterQuery`、`clampSelection()`、`applyFilter()`、`.tab-empty` 空态及 `switcherFilterPlaceholder` / `switcherNoMatch` 两键；保留 `.fav-pin` 与 `TOGGLE_FAVORITE`、最近搜索词与其余 i18n 键。
+  - `content.js`：新增 `switcherRequestId`，`showSwitcher()` 取号并在 `GET_TABS` 回调入口校验，`hideSwitcherOnly()` 首行自增作废在途请求。
+  - `check.mjs`：`makeEl` 补焦点跟踪，`searchUIHarness` 记录 `documentListeners`；替换遮罩/过滤相关旧断言，新增任意焦点 Escape、Escape 单一入口、两 UI ESC 优先级互斥、过期 `GET_TABS` 不叠加等断言。
+- 验证：先改断言确认红阶段 **105/114**（9 条失败：search.css 遮罩、遮罩 DOM、任意焦点 Escape、Escape 单一入口、ESC 优先级/互斥、过期 GET_TABS 叠加、i18n 留存键、style.css 清理、过滤框清理）；改码后 **114/114** 全绿，`git diff --check` 通过。
+- 待用户手动验证：搜索面板弹起后无灰罩、点页面空白处不关闭；把焦点移到页面其它元素后按 Escape 能关闭搜索；切换器按住修饰键唤出、方向键选择、松开即切且无过滤输入框；切换器打开途中切到搜索只显示搜索面板；点击星标固定/取消固定且不误切 tab。
+- 版本归档：`v1.1.20` 按"仅保留最近 5 个版本"约定移入 `docs/CHANGELOG-archive.md`。
+
+## 历史版本：v1.1.24（修复 SPA 路由导致切换器书签名丢失，2026-12-23）
 
 - 现象：从搜索面板点书签打开新标签页后，现代路由 SPA 在域名不变的情况下立刻改写 URL（hash 或 pathname）与页面标题；切换器显示的名称不再是书签名称，而是回退成页面标题。
 - 根因：
@@ -60,17 +77,4 @@
 - 待用户手动验证：设置页中英文文案与 `%s` 胶囊样式、合法/非法引擎 URL 的保存反馈、历史项切到已打开 tab、遮罩点击关闭、窗口失焦时当前 tab 不被误切、按住快捷键不重复弹 UI、宿主页面 `.hidden` 元素不被误隐藏。
 - 版本归档：`v1.1.16` 按"仅保留最近 5 个版本"约定移入 `docs/CHANGELOG-archive.md`。
 
-## 历史版本：v1.1.20（起步集体检：卡片点击 / Enter 确认、UI 互斥、切换结果如实返回，2026-12-19）
-
-- 原因：README 已承诺 Press Enter 但切换器未实现；卡片有 `cursor:pointer` 却没绑 click；切换器与搜索面板同为最高层级会叠加；`SWITCH_TAB` 在无效 tabId 上仍报成功；manifest 版本长期停留在 `1.1`。
-- 方案：
-  - UX-01 `content.js` `renderTabs()`：每张 `.tab-item` 绑定 click，复用 `selectedIndex` / `tabsList` 调 `hideSwitcherAndSwitch()`；无选中项时安全 no-op。
-  - UX-02 `content.js` `handleKeydown()`：浮层可见时 Enter → `preventDefault()` + `hideSwitcherAndSwitch()`；与搜索面板各自的 Enter 互不干扰（两者已互斥）。
-  - UX-04 `content.js`：新增 `hideSearchUI()`；`showSwitcher()` 先收起搜索面板，`toggleSearchUI()`（keydown 与 `TOGGLE_SEARCH` 共用入口）先收起切换器；120ms 去重守卫保持不变。
-  - FUNC-05 `content.js`：GET_TABS 回调查 `chrome.runtime.lastError`，空数组不弹浮层；SWITCH_TAB 消费返回，失败仅 `console.warn`。`background.js`：`activateTab(tabId, cb)` 改用 `tabs.update` 回调 + `lastError` 回传真实结果（cb 可选，保持 `SWITCH_OR_OPEN_URL` 兼容），`SWITCH_TAB` 据此返回 `{success}`。
-  - FUNC-01：`manifest.json` 版本对齐本条；`AGENTS.md` 断言数量改为动态描述、消息协议表更新；`check.mjs` 的 DOM stub 记录事件 handler，新增 14 条起步集行为断言。
-- 验证：`node check.mjs` 42/42 通过（新增 UX-01/02/04、FUNC-05/01 共 14 条断言；先补断言后改码，改动前 10 条失败、4 条预先通过）。
-- 待用户手动验证：点击卡片切换、浮层显示时按 Enter 切换、切换器/搜索面板互相唤起时不叠加、无效 tab 切换不再误报成功。
-- 版本归档：`v1.1.15` 按"仅保留最近 5 个版本"约定移入 `docs/CHANGELOG-archive.md`。
-
-查看更早版本（v1.1.19 及以前）见 `docs/CHANGELOG-archive.md`，完整提交记录见 `git log`。
+查看更早版本（v1.1.20 及以前）见 `docs/CHANGELOG-archive.md`，完整提交记录见 `git log`。

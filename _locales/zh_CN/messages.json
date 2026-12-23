@@ -71,12 +71,6 @@
   "favoriteToggle": {
     "message": "固定标签页"
   },
-  "switcherFilterPlaceholder": {
-    "message": "筛选标签页…"
-  },
-  "switcherNoMatch": {
-    "message": "没有匹配的标签页"
-  },
   "searchAgain": {
     "message": "再次搜索"
   },

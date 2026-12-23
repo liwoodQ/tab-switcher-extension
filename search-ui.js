@@ -78,17 +78,6 @@ class SearchUI {
     )
     this.root.appendChild(styleLink)
 
-    // 点击遮罩关闭面板（z-index 低于 #search-container，高于页面内容）
-    this.backdrop = document.createElement('div')
-    this.backdrop.id = 'search-backdrop'
-    this.backdrop.classList.add('hidden')
-    this.backdrop.addEventListener('click', () => {
-      // isExtensionAlive 定义在 content.js；单独加载本脚本时应跳过该守卫
-      if (typeof isExtensionAlive === 'function' && !isExtensionAlive()) return
-      this.hide()
-    })
-    this.root.appendChild(this.backdrop)
-
     // 构建 HTML 结构（静态模板，不含任何不可信数据）
     this.container.innerHTML = `
       <div class="search-header">
@@ -131,9 +120,6 @@ class SearchUI {
       } else if (e.key === 'Enter') {
         e.preventDefault()
         this.executeAction()
-      } else if (e.key === 'Escape') {
-        e.preventDefault()
-        this.hide()
       }
     })
   }
@@ -143,8 +129,9 @@ class SearchUI {
 
     this.isVisible = true
     this.container.classList.remove('hidden')
-    this.backdrop.classList.remove('hidden')
     this.input.value = ''
+    // commands 从 iframe 唤出时焦点可能仍留在页面，先聚焦主 frame 再聚焦输入框
+    window.focus()
     this.input.focus()
 
     // 加载初始数据 (当前打开的标签页)
@@ -156,7 +143,6 @@ class SearchUI {
 
     this.isVisible = false
     this.container.classList.add('hidden')
-    this.backdrop.classList.add('hidden')
     // 清理在途防抖，避免隐藏后仍触发查询
     if (this.searchTimer) {
       clearTimeout(this.searchTimer)

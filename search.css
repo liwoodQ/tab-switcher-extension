@@ -29,18 +29,6 @@
   display: none !important;
 }
 
-/* 点击遮罩关闭搜索面板；层级低于 #search-container，高于页面内容 */
-#search-backdrop {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.15);
-  z-index: 2147483646;
-}
-
-#search-backdrop.hidden, #search-container.hidden {
-  display: none !important;
-}
-
 /* 搜索输入框区域 */
 .search-header {
   position: relative;

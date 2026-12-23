@@ -53,6 +53,7 @@ Chrome / Edge 的 Manifest V3 扩展，键盘驱动的**标签页切换器 + 全
   - **macOS 上 `Command + D` 是 Chrome 菜单级快捷键（Bookmark This Tab…），网页 `keydown` 拦不住**（`preventDefault` 无效）。因此搜索另走 `manifest.json` 的 `commands.open-search`（`chrome.commands`），用户在 `chrome://extensions/shortcuts` 手动把它绑成 `Command + D` 后由 Chrome 路由到扩展。Chrome 不允许安装时自动抢占该键，只能手动绑。
   - **切换器同样有 commands 兜底**（`commands.switch-tabs`）：页面点击后焦点若进入 iframe，主 frame 的 content script 收不到 `keydown`，此时只有浏览器级 commands 能唤出。command 是瞬时事件、无 keyup 配对，故只负责唤出，切换走方向键/Enter/点击卡片。两条入口走 `tryToggleSwitcher()` 120ms 去重。若 Command+E 被浏览器保留无法绑定，需在 `chrome://extensions/shortcuts` 手动设。
   - `keydown` 与 command 对同一按键有 120ms 去重守卫（`SEARCH_TOGGLE_DEDUPE_MS` + `lastSearchToggleAt`），两条入口统一走 `tryToggleSearch()`，防止双重 toggle；`event.repeat` 直接忽略。
+  - 搜索面板全局 Escape 统一在 `content.js:handleKeydown`（document capture）处理，不依赖 `#search-input` 焦点，也不在 `search-ui.js` 重复绑定；搜索面板无遮罩、切换器无过滤输入框。
   - 受限页（`chrome://`、Web Store）不注入 content script，快捷键不生效。
   - 旧默认值（Option+` / Option+D）存储会被 `isLegacyDefault()` 判定为未自定义并迁移到新默认，用户自定义值不受影响。
 - **切换器数据源**：`GET_TABS` → `background.js` 的 `getAllTabs()` 按 `tab.lastAccessed`（Chrome 121+）倒序取 **最近 5 个**（`MAX_SWITCHER_TABS = 5`）；落锁发生在 `slice(0, 5)` 之前，对全部 tab 生效。`GET_ALL_TABS`（搜索面板初始列表）不过滤、保持全部标签页。切换器选中默认为当前 active 的下一项（MRU 第 2 项）。切换卡片标题优先取 `bookmarkTitle`（URL 命中书签时），否则取页面标题。
@@ -73,6 +74,7 @@ Review 阶段的规则见 `CODING_STANDARDS.md`（渲染安全、异步数据流
 2. 搜索：空查询列出 tab；输入后按标签/书签/ history/联网分组出现；方向键 + Enter 执行。
 3. 两套 UI 互斥：切换器显示时按搜索键应只剩搜索面板，反向同理；`Alt+D` 连按仍只切换一次（120ms 去重）。
 4. 设置页：录制快捷键 → 保存 → 重开页面确认生效；搜索引擎 `%s` 占位符可用。
+5. 搜索任意焦点按 Escape 关闭；切换器无过滤框，按住唤出/松开即切。
 
 ## 7. 已知限制（非缺陷）
 

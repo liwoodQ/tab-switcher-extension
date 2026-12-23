@@ -5,12 +5,11 @@
 
 // 状态变量
 let isOverlayVisible = false
-let tabsList = [] // 当前渲染的子集（过滤结果）
-let allTabs = [] // GET_TABS 原始数据，过滤时不再重新请求
-let filterQuery = ''
+let tabsList = [] // 当前渲染的标签页列表
 let selectedIndex = 0
 let overlayElement = null
 let shadowRoot = null
+let switcherRequestId = 0
 
 // 键盘与 chrome.commands 两条入口共用同一去重窗口
 const SEARCH_TOGGLE_DEDUPE_MS = 120
@@ -68,20 +67,11 @@ function initOverlay() {
   titleArea.id = 'switcher-title'
   titleArea.textContent = 'Quick Tab Switcher'
 
-  // 即时过滤框
-  const filterInput = document.createElement('input')
-  filterInput.id = 'switcher-filter'
-  filterInput.type = 'text'
-  filterInput.autocomplete = 'off'
-  filterInput.placeholder = chrome.i18n.getMessage('switcherFilterPlaceholder')
-  filterInput.addEventListener('input', () => applyFilter(filterInput.value))
-
   // 列表区域
   const listArea = document.createElement('div')
   listArea.id = 'switcher-list'
 
   container.appendChild(titleArea)
-  container.appendChild(filterInput)
   container.appendChild(listArea)
   shadowRoot.appendChild(container)
 
@@ -95,17 +85,16 @@ function showSwitcher() {
   if (isOverlayVisible) return
   // 两套 UI 层级相同，唤起切换器前先收起搜索面板，避免叠加
   hideSearchUI()
+  const requestId = ++switcherRequestId
 
   // 请求标签页数据
   chrome.runtime.sendMessage({action: 'GET_TABS'}, (response) => {
+    // 在途期间若已切到搜索/关闭切换器，过期的 GET_TABS 回调不得叠加浮层
+    if (requestId !== switcherRequestId) return
     if (chrome.runtime.lastError) return
     if (!response || !Array.isArray(response.tabs) || response.tabs.length === 0) return
 
-    allTabs = response.tabs
-    tabsList = allTabs.slice()
-    filterQuery = ''
-    const filterInput = shadowRoot.getElementById('switcher-filter')
-    if (filterInput) filterInput.value = ''
+    tabsList = response.tabs
     // 找到当前激活的标签页索引
     const activeTab = tabsList.find((t) => t.active)
     // 默认选中下一个，如果当前是最后一个则选中第一个
@@ -115,8 +104,6 @@ function showSwitcher() {
 
     const container = shadowRoot.getElementById('switcher-container')
     container.classList.remove('hidden')
-    // 容器显示后再聚焦，display:none 状态下 focus() 不会生效
-    if (filterInput) filterInput.focus()
     isOverlayVisible = true
   })
 }
@@ -146,6 +133,8 @@ function hideSwitcherAndSwitch() {
  * 仅隐藏切换器 (取消操作)
  */
 function hideSwitcherOnly() {
+  // 作废在途的 GET_TABS 回调，避免 hide 后浮层被旧响应重新显示
+  switcherRequestId++
   if (!isOverlayVisible) return
   const container = shadowRoot.getElementById('switcher-container')
   container.classList.add('hidden')
@@ -165,14 +154,6 @@ function safeIconUrl(url) {
 function renderTabs() {
   const listArea = shadowRoot.getElementById('switcher-list')
   listArea.innerHTML = ''
-
-  if (tabsList.length === 0) {
-    const empty = document.createElement('div')
-    empty.className = 'tab-empty'
-    empty.textContent = chrome.i18n.getMessage('switcherNoMatch')
-    listArea.appendChild(empty)
-    return
-  }
 
   tabsList.forEach((tab, index) => {
     const item = document.createElement('div')
@@ -245,29 +226,6 @@ function renderTabs() {
   })
 
   updateSelection()
-}
-
-/** 选中项越界时收敛到合法范围（过滤后列表可能变短） */
-function clampSelection() {
-  if (tabsList.length === 0) {
-    selectedIndex = 0
-    return
-  }
-  selectedIndex = Math.max(0, Math.min(selectedIndex, tabsList.length - 1))
-}
-
-/** 按标题（书签名优先）或 URL 过滤已加载的标签页；5 条数据同步过滤，无需防抖 */
-function applyFilter(raw) {
-  filterQuery = String(raw || '').trim().toLowerCase()
-  tabsList = filterQuery
-    ? allTabs.filter((tab) => {
-        const title = String(tab.bookmarkTitle || tab.title || '').toLowerCase()
-        const url = String(tab.url || '').toLowerCase()
-        return title.includes(filterQuery) || url.includes(filterQuery)
-      })
-    : allTabs.slice()
-  clampSelection()
-  renderTabs()
 }
 
 /**
@@ -398,14 +356,16 @@ function handleKeydown(event) {
       hideSwitcherAndSwitch()
     } else if (event.key === 'Escape') {
       event.preventDefault()
-      if (filterQuery) {
-        const input = shadowRoot.getElementById('switcher-filter')
-        if (input) input.value = ''
-        applyFilter('')
-      } else {
-        hideSwitcherOnly()
-      }
+      hideSwitcherOnly()
     }
+    return
+  }
+
+  // 搜索面板的 Escape 统一在 document capture 处理，不依赖 #search-input 焦点
+  if (searchUI && searchUI.isVisible && event.key === 'Escape') {
+    event.preventDefault()
+    searchUI.hide()
+    return
   }
 }
 
@@ -414,8 +374,6 @@ document.addEventListener('keydown', handleKeydown, true)
 document.addEventListener('keyup', (event) => {
   if (!isExtensionAlive()) return
   if (isOverlayVisible) {
-    // 已在输入过滤词：松开修饰键不能立刻切走，否则刚打开就误切
-    if (filterQuery) return
     // 检查是否释放了必要的修饰键 (仅针对标签页切换)
     // 如果配置中包含某个修饰键，且该修饰键被释放，则触发切换
     const modifierKeys = {
