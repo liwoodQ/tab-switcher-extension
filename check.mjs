@@ -402,7 +402,9 @@ const makeEl = (tag = 'div') => {
       },
     },
     appendChild(child) { this.children.push(child); return child },
-    setAttribute() {},
+    attributes: {},
+    setAttribute(k, v) { this.attributes[k] = String(v) },
+    getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null },
     addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn) },
     removeEventListener() {},
     getElementById(id) { return findEl(this, `#${id}`) },
@@ -427,10 +429,13 @@ const sampleTabs = [
 ]
 
 /** 加载 content.js（可选一并加载 search-ui.js），提供可观测的 chrome / DOM 桩 */
-const contentHarness = ({tabs = [], lastError, loadSearchUI = false, switchOk = true, favorites = [], onGetTabs = ''} = {}) => {
+const contentHarness = ({tabs = [], lastError, loadSearchUI = false, switchOk = true, favorites = [], onGetTabs = '', focusInIframe = false} = {}) => {
+  lastFocused = null
   const sent = []
   const windowListeners = {}
   let onMessage = null
+  let iframeFocused = !!focusInIframe
+  let windowFocusCalls = 0
   const cch = {
     id: 'fake', lastError: undefined,
     onMessage: {addListener(fn) { onMessage = fn }}, onCommand: {addListener() {}},
@@ -468,13 +473,14 @@ const contentHarness = ({tabs = [], lastError, loadSearchUI = false, switchOk = 
   }
   const documentMock = {
     body: makeEl('body'), listeners: {}, hidden: false,
+    get activeElement() { return lastFocused },
     createElement: (tag) => makeEl(tag),
     addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn) },
   }
   const c = vm.createContext({
     chrome: chromeMock, document: documentMock, console,
     window: {
-      focus() {},
+      focus() { windowFocusCalls++; iframeFocused = false },
       addEventListener(type, fn) { (windowListeners[type] ||= []).push(fn) },
       open: (...args) => openCalls.push(args),
     },
@@ -488,7 +494,7 @@ const contentHarness = ({tabs = [], lastError, loadSearchUI = false, switchOk = 
     vm.runInContext(fs.readFileSync(path.join(ROOT, 'search-ui.js'), 'utf8'), c, {filename: 'search-ui.js(test)'})
   }
   vm.runInContext(SRC_CONTENT, c, {filename: 'content.js(test)'})
-  return {
+  const h = {
     sent, favorites,
     run: (expr) => vm.runInContext(expr, c),
     container: () => vm.runInContext('overlayElement.shadowRoot.getElementById("switcher-container")', c),
@@ -497,7 +503,17 @@ const contentHarness = ({tabs = [], lastError, loadSearchUI = false, switchOk = 
     fireDocument: (type, ev) => (documentMock.listeners[type] || []).forEach((fn) => fn(ev)),
     setHidden: (v) => { documentMock.hidden = !!v },
     focused: () => lastFocused,
+    windowFocusCalls: () => windowFocusCalls,
+    setIframeFocused: (v) => { iframeFocused = !!v },
+    isIframeFocused: () => iframeFocused,
+    fireKeyWhenFocused: (type, ev) => {
+      if (iframeFocused) return false
+      h.fireDocument(type, ev)
+      return true
+    },
+    styleLink: () => vm.runInContext('overlayElement.shadowRoot.children[0]', c),
   }
+  return h
 }
 
 // FUNC-02/03：content 侧危险协议回退必须使用共享图标
@@ -1868,6 +1884,85 @@ safeOk('COMMAND-02: content 处理 TOGGLE_SWITCHER 且通过 tryToggleSwitcher �
   const deduped = sentBefore === sentAfter
   return [hasFn && hasDedupe && visible && deduped,
     `fn=${hasFn} dedupe=${hasDedupe} visible=${visible} requests=${sentBefore}->${sentAfter}`]
+})
+
+// ---- 10e. FOCUS-01~06：commands 从 iframe 唤出切换器后恢复主 frame 焦点 ----
+safeOk('FOCUS-01: 容器可程序化聚焦（tabindex=-1），:focus 样式不动 .hidden', () => {
+  const h = contentHarness({tabs: sampleTabs})
+  h.run('initOverlay()')
+  const tabindex = h.container().getAttribute('tabindex')
+  const focusRule = SRC_STYLE.match(/#switcher-container:focus\s*\{([^}]*)\}/)
+  const focusClean = !!focusRule && !/\bdisplay\s*:/.test(focusRule[1])
+  const hiddenIntact = /\.hidden\s*\{[^}]*display\s*:\s*none\s*!important/.test(SRC_STYLE)
+  return [tabindex === '-1' && focusClean && hiddenIntact,
+    `tabindex=${tabindex} focusRule=${!!focusRule} focusClean=${focusClean} hiddenIntact=${hiddenIntact}`]
+})
+
+safeOk('FOCUS-02: commands 从 iframe 唤出时拉回主 frame 并聚焦容器', () => {
+  const h = contentHarness({tabs: sampleTabs, focusInIframe: true})
+  h.fireRuntime({action: 'TOGGLE_SWITCHER'})
+  const winFocus = h.windowFocusCalls() >= 1
+  const iframe = h.isIframeFocused() === false
+  const focused = h.focused() === h.container()
+  const visible = h.run('isOverlayVisible') === true && !h.container().classList.contains('hidden')
+  return [winFocus && iframe && focused && visible,
+    `windowFocus=${h.windowFocusCalls()} iframeFocused=${h.isIframeFocused()} focused=${focused} visible=${visible}`]
+})
+
+safeOk('FOCUS-03: commands 唤出后 Enter 可达并切到选中项', () => {
+  const h = contentHarness({tabs: sampleTabs, focusInIframe: true})
+  h.fireRuntime({action: 'TOGGLE_SWITCHER'})
+  const ev = keyEvent('Enter')
+  const delivered = h.fireKeyWhenFocused('keydown', ev)
+  const switched = h.sent.some((m) => m.action === 'SWITCH_TAB' && m.tabId === 2)
+  const closed = h.run('isOverlayVisible') === false
+  return [delivered && switched && closed && ev.defaultPrevented === true,
+    `delivered=${delivered} switched=${switched} closed=${closed} prevented=${ev.defaultPrevented}`]
+})
+
+safeOk('FOCUS-04: commands 唤出后 Escape 与松开修饰键 keyup 均可达', () => {
+  const h = contentHarness({tabs: sampleTabs, focusInIframe: true})
+  const modNames = {metaKey: 'Meta', ctrlKey: 'Control', altKey: 'Alt', shiftKey: 'Shift'}
+  h.fireRuntime({action: 'TOGGLE_SWITCHER'})
+  const escDelivered = h.fireKeyWhenFocused('keydown', keyEvent('Escape'))
+  const escClosed = h.run('isOverlayVisible') === false && !h.sent.some((m) => m.action === 'SWITCH_TAB')
+  h.setIframeFocused(true)
+  h.run('lastSwitchToggleAt = 0') // 跨过 120ms command 去重窗口
+  h.fireRuntime({action: 'TOGGLE_SWITCHER'})
+  h.sent.length = 0
+  const mod = modNames[h.run('shortcuts.tab.modifiers[0]')]
+  const upDelivered = h.fireKeyWhenFocused('keyup', keyEvent(mod))
+  const upSwitched = h.sent.some((m) => m.action === 'SWITCH_TAB' && m.tabId === 2)
+  const upClosed = h.run('isOverlayVisible') === false
+  return [escDelivered && escClosed && upDelivered && upSwitched && upClosed,
+    `esc=${escDelivered}/${escClosed} keyup(${mod})=${upDelivered}/${upSwitched}/${upClosed}`]
+})
+
+safeOk('FOCUS-05: 焦点拉回不破坏切换快捷键语义与 command 去重', () => {
+  const h = contentHarness({tabs: sampleTabs, focusInIframe: true})
+  h.fireRuntime({action: 'TOGGLE_SWITCHER'})
+  const before = h.run('selectedIndex')
+  const delivered = h.fireKeyWhenFocused('keydown', keyEvent('e', {code: 'KeyE', altKey: true}))
+  const moved = h.run('selectedIndex') === (before + 1) % sampleTabs.length
+  const stillVisible = h.run('isOverlayVisible') === true
+  const noSwitch = !h.sent.some((m) => m.action === 'SWITCH_TAB')
+  const reqBefore = h.sent.filter((m) => m.action === 'GET_TABS').length
+  h.fireRuntime({action: 'TOGGLE_SWITCHER'})
+  const reqAfter = h.sent.filter((m) => m.action === 'GET_TABS').length
+  return [delivered && moved && stillVisible && noSwitch && reqBefore === reqAfter,
+    `delivered=${delivered} idx=${before}->${h.run('selectedIndex')} visible=${stillVisible} reqs=${reqBefore}->${reqAfter}`]
+})
+
+safeOk('FOCUS-06: GET_TABS 早于样式表加载完成时仍恢复焦点', () => {
+  const h = contentHarness({tabs: sampleTabs, focusInIframe: true})
+  h.run('initOverlay()')
+  h.run('showSwitcher()')
+  const hiddenBefore = h.container().style.display === 'none'
+  h.styleLink().listeners.load[0]()
+  const shown = h.container().style.display === ''
+  const focused = h.focused() === h.container()
+  return [hiddenBefore && shown && focused,
+    `hiddenBefore=${hiddenBefore} shown=${shown} focused=${focused}`]
 })
 
 safeOk('COMMAND-03: background onCommand 同时分发 switch-tabs 与 open-search', () => {

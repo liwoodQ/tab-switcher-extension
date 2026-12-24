@@ -2,7 +2,20 @@
 
 > 仅保留最近 5 个版本；更早见 `docs/CHANGELOG-archive.md`，完整提交记录见 `git log`。最近更新：2026-12-24。
 
-## 当前版本：v1.1.27（空查询不足 6 条补最近历史，2026-12-24）
+## 当前版本：v1.1.28（修复 commands 唤出切换器后焦点留在 iframe，2026-12-24）
+
+- 现象：焦点在子 iframe 中时，Cmd+E 经 `chrome.commands` 唤出切换器后，再按 `e` 不能移动、Enter/Escape 都没反应，切换器一直停在那里；鼠标点击卡片可以切换。
+- 根因：主 frame 的 `document` capture 监听（`keydown`/`keyup`）收不到焦点仍在子 iframe 时的后续按键；v1.1.25 删除过滤输入框时顺带删掉了 `showSwitcher()` 中把焦点拉回主 frame 的副作用，而同次提交给 `search-ui.js:show()` 补了 `window.focus()` + `input.focus()`，导致两套 UI 行为不对称。
+- 方案（与 `search-ui.js:show()` 对称，不改 commands/快捷键语义与隐藏路径）：
+  - `content.js`：`initOverlay()` 给 `#switcher-container` 设 `tabindex='-1'`（只供程序化聚焦，不进 Tab 顺序）；`showSwitcher()` 先 `window.focus()` 拉回顶层 frame，`GET_TABS` 回调容器显示后 `container.focus()`；`styleLink` 的 `load`/`error` 回调在 `isOverlayVisible` 时补 `container.focus()`，覆盖 GET_TABS 早于样式表加载的竞态。
+  - `style.css`：新增 `#switcher-container:focus { outline: none; }` 消除焦点环，不动 `.hidden` 限定作用域。
+  - `check.mjs`：`makeEl` 补 `setAttribute`/`getAttribute`，`contentHarness` 补 `focusInIframe`/`windowFocusCalls`/`setIframeFocused`/`isIframeFocused`/`fireKeyWhenFocused`/`styleLink` 与 `document.activeElement`；新增 FOCUS-01~06 断言。
+  - `AGENTS.md`：同步焦点恢复协议与手动验证项。
+- 验证：先改断言确认红阶段 **134/140**（6 条 FOCUS 全部失败）；改码后 **140/140** 全绿，`git diff --check` 通过，4 个 JS `node --check` 通过，原 134 条断言无回归。
+- 待用户手动验证：让焦点进入子 iframe（如嵌入编辑器/表单）后按 `Cmd+E`（Windows/Linux `Alt+E`）唤出切换器，确认按 `e`/方向键移动、松开修饰键或 `Enter` 切换、`Escape` 取消均正常；首次加载页面样式表尚未就绪时唤出也不丢焦点、无焦点环残留。
+- 版本归档：`v1.1.23` 按"仅保留最近 5 个版本"约定移入 `docs/CHANGELOG-archive.md`。
+
+## 历史版本：v1.1.27（空查询不足 6 条补最近历史，2026-12-24）
 
 - 现象：搜索面板空查询时，最近搜索词与已打开 tab 合计不足 6 条时列表下方大片空白（`search.css` 列表固定 260px = 6 行 × 40px + 5 × 4px gap）。
 - 方案（扩展 `GET_ALL_TABS`，不新增 action）：
@@ -64,16 +77,4 @@
 - 待用户手动验证：搜索面板点书签「我的工作台」打开新标签页 → SPA 跳到 `#/dashboard` 或 `/workspace/42` → 唤出切换器与搜索面板均仍显示「我的工作台」；同域名不同书签（`/`、`/settings`、`?tab=1`、多 `#`）互不串名；关闭该 tab 后重开不残留旧锁。
 - 版本归档：`v1.1.19` 按"仅保留最近 5 个版本"约定移入 `docs/CHANGELOG-archive.md`。
 
-## 历史版本：v1.1.23（切换器补 commands 通道，修复焦点离开主 frame 后无法唤出，2026-12-21）
-
-- 现象：切换器切完 tab 后，页面空白处点一下鼠标，切换器无法唤出；搜索框仍能唤出；搜索框开一次再取消后切换器恢复正常。
-- 根因：切换器只有 content script 的 `keydown` 单通道，焦点进入 iframe/非主 frame 后主 frame 收不到按键；搜索框有 `keydown` + `chrome.commands` 双通道，浏览器级 commands 不受 frame 限制，且其 `input.focus()` 把焦点拉回主 frame，故开关一次后切换器恢复。
-- 方案：
-  - `manifest.json`：新增 `commands.switch-tabs`（mac `Command+E` / 其他 `Alt+E`）。
-  - `background.js`：`onCommand` 同时分发 `switch-tabs` → `TOGGLE_SWITCHER` 与 `open-search` → `TOGGLE_SEARCH`。
-  - `content.js`：新增 `tryToggleSwitcher()` 与 `SWITCH_TOGGLE_DEDUPE_MS = 120`；keydown 与 TOGGLE_SWITCHER 两条入口共用去重。command 是瞬时事件无 keyup 配对，只负责唤出，切换仍走方向键/Enter/点击卡片。
-  - `check.mjs`：先补 3 条断言（红阶段 93/96），改码后 96/96；顺带修正 DOM stub 中 `className` 与 `classList` 双向同步。
-- 待用户手动验证：在 `chrome://extensions/shortcuts` 把 **Show the tab switcher** 绑为 `⌘E`（若被保留无法绑则换 `⌥E`）→ 切完 tab 点空白处 → `⌘E` 应能唤出；按住修饰键连按主键仍只移动一项不重复唤出。
-- 版本归档：`v1.1.18` 按"仅保留最近 5 个版本"约定移入 `docs/CHANGELOG-archive.md`。
-
-查看更早版本（v1.1.22 及以前）见 `docs/CHANGELOG-archive.md`，完整提交记录见 `git log`。
+查看更早版本（v1.1.23 及以前）见 `docs/CHANGELOG-archive.md`，完整提交记录见 `git log`。

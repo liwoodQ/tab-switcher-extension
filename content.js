@@ -45,12 +45,15 @@ function initOverlay() {
   const container = document.createElement('div')
   container.id = 'switcher-container'
   container.className = 'hidden'
+  // -1 只供程序化聚焦，不进入 Tab 顺序
+  container.setAttribute('tabindex', '-1')
   // 样式表加载前先内联隐藏，避免首次展开闪现未样式化内容
   container.style.display = 'none'
   styleLink.addEventListener(
     'load',
     () => {
       container.style.display = ''
+      if (isOverlayVisible) container.focus()
     },
     {once: true},
   )
@@ -58,6 +61,7 @@ function initOverlay() {
     'error',
     () => {
       container.style.display = ''
+      if (isOverlayVisible) container.focus()
     },
     {once: true},
   )
@@ -85,6 +89,8 @@ function showSwitcher() {
   if (isOverlayVisible) return
   // 两套 UI 层级相同，唤起切换器前先收起搜索面板，避免叠加
   hideSearchUI()
+  // commands 从 iframe 唤出时焦点可能仍留在子 frame，先拉回顶层 frame，保证后续 Enter/Escape/keyup 可达
+  window.focus()
   const requestId = ++switcherRequestId
 
   // 请求标签页数据
@@ -104,6 +110,8 @@ function showSwitcher() {
 
     const container = shadowRoot.getElementById('switcher-container')
     container.classList.remove('hidden')
+    // 容器显示后再聚焦，display:none 下 focus() 不生效；与 search-ui.js:show() 对称
+    container.focus()
     isOverlayVisible = true
   })
 }
@@ -398,7 +406,8 @@ let lastSwitchToggleAt = 0
 /**
  * 切换器唤出去重入口：keydown 与 commands 的 TOGGLE_SWITCHER 共用。
  * 与搜索不同——切换器是"按住唤出、松开切换"，command 是瞬时事件没有 keyup 配对，
- * 故 command 通道只负责唤出，切换仍走方向键/Enter/点击卡片。
+ * 唤出时 showSwitcher() 已把焦点拉回主 frame，松开修饰键的 keyup 可正常到达；
+ * 切换仍走方向键/Enter/点击卡片。
  */
 function tryToggleSwitcher() {
   const now = Date.now()

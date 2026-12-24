@@ -27,6 +27,10 @@
   font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
 }
 
+#switcher-container:focus {
+  outline: none;
+}
+
 .hidden {
   display: none !important;
 }
