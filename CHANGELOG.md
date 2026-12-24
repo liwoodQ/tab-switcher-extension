@@ -1,8 +1,24 @@
 # 版本与改动记录 — Tab Switcher & Search
 
-> 仅保留最近 5 个版本；更早见 `docs/CHANGELOG-archive.md`，完整提交记录见 `git log`。最近更新：2026-12-23。
+> 仅保留最近 5 个版本；更早见 `docs/CHANGELOG-archive.md`，完整提交记录见 `git log`。最近更新：2026-12-24。
 
-## 当前版本：v1.1.25（移除搜索遮罩与切换器过滤框，修复任意焦点 ESC 关闭，2026-12-23）
+## 当前版本：v1.1.26（修复缩略图交叉污染、缓存竞态并保护 MRU 前 5/固定项，2026-12-24）
+
+- 现象：切换器 5 张卡片中只有最近激活的 2 张显示缩略图，其余 3 张回退 favicon 大图（部分失效）；快速切换或多窗口交叉时缩略图错挂到别的 tab。
+- 根因：
+  - `onActivated` 的 500ms 定时器不绑定 `activeInfo`，到点用 `captureVisibleTab(null)` 抓「此刻」active 且默认当前窗口，快速切换/多窗口交叉污染错挂。
+  - `cacheScreenshot` 未 `await`，与 `onRemoved` 无锁读-改-写同一 `session` 键；`Object.fromEntries(Map)` 整数键在 worker 重启 `Object.entries` 时按数值升序枚举，导致写序失真与并发覆写。
+  - 纯 FIFO 淘汰不保护切换器可见的 5 张卡与固定项，新截图一多就把可见卡片冲掉。
+- 方案（P0/P1/P2 全做，上限 `MAX_SCREENSHOT_CACHE = 20` 保持不变）：
+  - P0：`onActivated` 与 `onUpdated` 共用一条 500ms 防抖 timer（天然满足每秒 2 次上限），绑定 `activeInfo`；`captureCurrentTab(expectedTabId, windowId)` 按显式 `windowId` 查询并在 `captureVisibleTab` 前后双重校验 active，在途切换直接丢弃，受限页仅记日志不重试。
+  - P1：`session` 改为 v2 有序信封 `{v:2, order, entries}`，`order` 显式保序、兼容并首次写回升级旧扁平格式；`withScreenshotQueue` 串行化写入与 `onRemoved` 清理，`restoreFromSessionInPlace()` 在任何写操作前幂等恢复全量写序；`removedTabIds` 防在途 capture 复活已删 tab。
+  - P2：`getProtectedTabIds()` 计算切换器前 5（当前窗口 favorites 优先 + MRU）+ 跨窗口固定项，2 秒缓存并在各 tabs/favorites 事件置脏；`trimScreenshotCacheInPlace()` 淘汰时优先保护这些 tab，保护数超过 20 时仍严格受上限约束。
+  - `check.mjs`：`backgroundHarness` 补 `onActivated`、`captureVisibleTab` 记录/钩子、可控假时钟与 `tick()`、`fireActivated()`、query 过滤、深拷贝 `cloneSession`、`restartWorker()` 与白盒导出；新增 CAP-01~CAP-12 断言。
+- 验证：先改断言确认红阶段 **118/126**（8 条 CAP 失败：01/02/03/05/06/07/09/10）；改码后 **126/126** 全绿，`git diff --check` 通过，`withPinned()` 与 PIN-01~PIN-14 一字未动。
+- 待用户手动验证：快速连续切换多个标签页、跨窗口切换后唤出切换器，确认前 5 张卡片缩略图与当前可见页面一一对应且不串图；关闭 tab 后不残留缩略图；打开切换器前让 20 条以上截图填满缓存，确认当前可见 5 张与固定项仍显示缩略图；`chrome://` 等受限页回退 favicon 不报错。
+- 版本归档：`v1.1.21` 按"仅保留最近 5 个版本"约定移入 `docs/CHANGELOG-archive.md`。
+
+## 历史版本：v1.1.25（移除搜索遮罩与切换器过滤框，修复任意焦点 ESC 关闭，2026-12-23）
 
 - 现象：搜索面板弹起时整页灰色遮罩挡住页面内容；焦点不在 `#search-input` 时按 Escape 关不掉搜索面板；切换器多了过滤输入框，与「按住唤出、方向键选择、松开即切」的简洁交互相冲突。
 - 根因：
@@ -61,20 +77,4 @@
 - 待用户手动验证：切换器点星标固定/取消且不误切、固定项排最前、关闭再开仍固定；输入过滤词后方向键/Enter/点击切到过滤后的正确 tab、松手不误切；搜索面板空查询显示最近词、点击回填重搜不关面板；设置页录制冲突提示与保存拦截；中英文新文案显示。
 - 版本归档：`v1.1.17` 按"仅保留最近 5 个版本"约定移入 `docs/CHANGELOG-archive.md`。
 
-## 历史版本：v1.1.21（批次 A：共享脚本抽取 + 8 项体验/健壮性修复，2026-12-19）
-
-- 原因：`IS_MAC` / `DEFAULT_*` / `LEGACY_*` / 校验函数与默认图标在 `content.js`、`options.js`、`search-ui.js` 中重复；设置页仍有硬编码中文提示与 `%s` 纯文本；搜索引擎 URL 无校验且旧数据缺 `%s` 时搜索入口失效；`isUrl()` 未锚定结尾；历史项与书签项同 URL 行为不一致；键盘与 `chrome.commands` 双通道去重不足；搜索面板无法点击外部关闭；窗口失焦后两套 UI 残留；全局 `.hidden` 样式会误伤宿主页面。
-- 方案：
-  - FUNC-02/03：新增 `shared.js`，集中导出 `IS_MAC` / 默认与旧快捷键 / `DEFAULT_ICON` / `isLegacyDefault` / `isValidShortcut` / `shortcutsEqual`；`manifest.json` 与 `options.html` 均把 `shared.js` 放在第一位，三处引用改为 `Shared.*`。
-  - UX-06：新增 `needModifierKey` / `shortcutTabHint` / `shortcutSearchHint` 三个 i18n 键；设置页两处 hint 走 i18n 并保留中文降级；`renderEngineHint()` 用 DOM 节点重建 `%s` 为 `span.kbd-key`，不用 `innerHTML`。
-  - FUNC-06：`isValidEngineUrl()` 校验空值/ `%s` / http(s) 协议；`showStatus()` 统一成功/错误反馈（`.status.error` 红色样式、2 秒复用计时器），非法 URL 不写 sync；搜索引擎旧数据缺 `%s` 或非字符串时回退 Google 默认模板。
-  - FUNC-07：`isUrl()` 重写为 trim + 空白拒绝 + `new URL` 校验带协议地址 + 裸域名正则锚定结尾，保留端口/路径/查询/大写 TLD。
-  - FUNC-04：历史项与书签项合并走 `SWITCH_OR_OPEN_URL`，用户手输 `url` 项仍保持 `window.open`。
-  - FUNC-08：新增 `tryToggleSearch()` 与 `SEARCH_TOGGLE_DEDUPE_MS = 120`，键盘与 `TOGGLE_SEARCH` 两条入口共用去重；tab/search 分支均加 `event.repeat` 守卫。
-  - UX-03：搜索面板新增 `#search-backdrop`，点击遮罩关闭，扩展失效时走防御式守卫；`search.css` 加遮罩层级与隐藏规则（作用域限定为 `#search-backdrop.hidden, #search-container.hidden`）。
-  - UX-05：窗口 `blur` / `visibilitychange` 触发 `closeUiOnFocusLoss()`，只收起两套 UI，绝不调用 `hideSwitcherAndSwitch()`。
-- 验证：`node check.mjs` **77/77** 通过（新增 22 条断言，覆盖 i18n 双写/CJK 扫描、URL 校验与保存反馈、`isUrl` 13 用例、history/url 分支、双通道去重与 repeat、遮罩与失焦行为、CSS 作用域；先补断言后改码，补断言阶段 58/77）。
-- 待用户手动验证：设置页中英文文案与 `%s` 胶囊样式、合法/非法引擎 URL 的保存反馈、历史项切到已打开 tab、遮罩点击关闭、窗口失焦时当前 tab 不被误切、按住快捷键不重复弹 UI、宿主页面 `.hidden` 元素不被误隐藏。
-- 版本归档：`v1.1.16` 按"仅保留最近 5 个版本"约定移入 `docs/CHANGELOG-archive.md`。
-
-查看更早版本（v1.1.20 及以前）见 `docs/CHANGELOG-archive.md`，完整提交记录见 `git log`。
+查看更早版本（v1.1.21 及以前）见 `docs/CHANGELOG-archive.md`，完整提交记录见 `git log`。

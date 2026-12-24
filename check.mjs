@@ -1045,23 +1045,48 @@ const SRC_AGENTS = fs.readFileSync(path.join(ROOT, 'AGENTS.md'), 'utf8')
 }
 
 /** background.js 沙箱：可注入 favorites、书签树、有状态 session，并模拟 tabs 事件与队列收敛 */
-const backgroundHarness = ({tabs = [], favorites = [], brokenSyncGet = false, bookmarkNodes = []} = {}) => {
+const backgroundHarness = ({
+  tabs = [], favorites = [], brokenSyncGet = false, bookmarkNodes = [],
+  captureResult, captureError, captureHook, holdCapture = false,
+} = {}) => {
   let onMessage = null
   let onCreated = null
   let onUpdated = null
+  let onActivated = null
   let onRemoved = null
   const store = {favoriteTabUrls: favorites.slice()}
   const sessionStore = {}
   const liveTabs = tabs.map((t) => ({...t}))
   let nextTabId = Math.max(0, ...liveTabs.map((t) => Number(t.id) || 0)) + 1
-  const cloneSession = (key) => {
-    const v = sessionStore[key]
-    return v && typeof v === 'object' ? {...v} : v
-  }
+  const cloneSession = (key) => JSON.parse(JSON.stringify(sessionStore[key]))
   const cch = {
     lastError: undefined,
     onMessage: {addListener(fn) { onMessage = fn }},
     onCommand: {addListener() {}}, sendMessage() {}, getURL: (p) => p,
+  }
+  const captureCalls = []
+  const captureCfg = {result: captureResult, error: captureError, hook: captureHook, hold: holdCapture}
+  let releasePendingCapture = null
+  const releaseCapture = () => {
+    if (releasePendingCapture) {
+      const fn = releasePendingCapture
+      releasePendingCapture = null
+      fn()
+    }
+  }
+  const flush = async () => { for (let i = 0; i < 60; i++) await Promise.resolve() }
+  // 由 now 驱动的可控假时钟：execute 期间 background.js 的 setTimeout/Date.now 全走这里
+  let now = 0
+  let timers = []
+  let nextTimerId = 1
+  const fakeSetTimeout = (fn, delay) => {
+    const id = nextTimerId++
+    timers.push({id, at: now + (Number(delay) || 0), fn})
+    return id
+  }
+  const fakeClearTimeout = (id) => { timers = timers.filter((t) => t.id !== id) }
+  class FakeDate extends Date {
+    static now() { return now }
   }
   const cm = {
     runtime: cch,
@@ -1077,7 +1102,7 @@ const backgroundHarness = ({tabs = [], favorites = [], brokenSyncGet = false, bo
         set: (obj, cb) => { Object.assign(store, obj); if (cb) cb(); return Promise.resolve() },
       },
       session: {
-        // 返回浅拷贝以对齐 chrome.storage.session.get 的快照语义
+        // 深拷贝以对齐 chrome.storage.session.get 的快照语义，避免共享 order/entries 引用掩盖竞态
         get: (key) => Promise.resolve(typeof key === 'string'
           ? (key in sessionStore ? {[key]: cloneSession(key)} : {})
           : Object.fromEntries(Object.keys(sessionStore).map((k) => [k, cloneSession(k)]))),
@@ -1088,14 +1113,36 @@ const backgroundHarness = ({tabs = [], favorites = [], brokenSyncGet = false, bo
     tabs: {
       onCreated: {addListener(fn) { onCreated = fn }},
       onUpdated: {addListener(fn) { onUpdated = fn }},
-      onActivated: {addListener() {}},
+      onActivated: {addListener(fn) { onActivated = fn }},
       onRemoved: {addListener(fn) { onRemoved = fn }},
       // 异步返回且在实际读取时取 liveTabs：对齐真实 chrome.tabs.query 与 onRemoved 的时序
-      query: (_q, cb) => Promise.resolve().then(() => {
-        const list = liveTabs.map((t) => ({...t}))
+      query: (q, cb) => Promise.resolve().then(() => {
+        let list = liveTabs.map((t) => ({...t}))
+        if (q && typeof q === 'object') {
+          if (q.windowId != null) list = list.filter((t) => (t.windowId ?? 1) === q.windowId)
+          else if (q.currentWindow) list = list.filter((t) => (t.windowId ?? 1) === 1)
+          if (q.active !== undefined) list = list.filter((t) => !!t.active === !!q.active)
+          if (q.id != null) list = list.filter((t) => t.id === q.id)
+        }
         if (cb) cb(list)
         return list
       }),
+      captureVisibleTab: (windowId, options) => {
+        const activeTab = liveTabs.find((t) => t.active === true &&
+          (windowId == null || (t.windowId ?? 1) === windowId))
+        const call = {windowId, options, tabId: activeTab ? activeTab.id : null, at: now}
+        captureCalls.push(call)
+        return (async () => {
+          if (captureCfg.hook) captureCfg.hook(call, activeTab)
+          if (captureCfg.hold) {
+            await new Promise((resolve) => { releasePendingCapture = resolve })
+          }
+          await Promise.resolve()
+          if (captureCfg.error) throw captureCfg.error
+          const res = captureCfg.result !== undefined ? captureCfg.result : `data:image/jpeg;base64,cap-${call.tabId}`
+          return typeof res === 'function' ? res(call.tabId) : res
+        })()
+      },
       create: (props, cb) => {
         const tab = {
           id: nextTabId++, url: props.url, title: '',
@@ -1125,21 +1172,57 @@ const backgroundHarness = ({tabs = [], favorites = [], brokenSyncGet = false, bo
     history: {search: () => Promise.resolve([])},
     i18n: {getMessage: (k) => k},
   }
-  const c = vm.createContext({
-    chrome: cm, console, navigator: {platform: 'Win32'},
-    URL, Map, Set, Promise, Object, Array, JSON, String, Number, Date, Math, RegExp, Error, setTimeout,
-  })
-  vm.runInContext(SRC_BACKGROUND, c, {filename: 'background.js(test)'})
-  return {
-    store, sessionStore, liveTabs,
+  let context = null
+  const install = () => {
+    timers = []
+    releasePendingCapture = null
+    context = vm.createContext({
+      chrome: cm, console, navigator: {platform: 'Win32'},
+      URL, Map, Set, Promise, Object, Array, JSON, String, Number, Date: FakeDate,
+      Math, RegExp, Error, setTimeout: fakeSetTimeout, clearTimeout: fakeClearTimeout,
+    })
+    vm.runInContext(SRC_BACKGROUND, context, {filename: 'background.js(test)'})
+  }
+  install()
+  const whitebox = (name) => vm.runInContext(`typeof ${name} === 'function' ? ${name} : null`, context)
+  const handle = {
+    store, sessionStore, liveTabs, captureCalls, captureCfg,
     ask: (request) => new Promise((resolve) => {
-      // 未实现的 action 不回包时也要收敛，避免红阶段 top-level await 挂住
+      // 未实现的 action 不回包时也要收敛，避免红阶段 top-level await 挂住（用外层真实定时器）
       const timer = setTimeout(() => resolve(undefined), 50)
       onMessage(request, {}, (r) => { clearTimeout(timer); resolve(r) })
     }),
-    flush: async () => { for (let i = 0; i < 30; i++) await Promise.resolve() },
+    flush,
+    tick: async (ms = 0) => {
+      const target = now + ms
+      for (;;) {
+        const due = timers.filter((t) => t.at <= target).sort((a, b) => a.at - b.at || a.id - b.id)[0]
+        if (!due) break
+        timers = timers.filter((t) => t !== due)
+        now = Math.max(now, due.at)
+        due.fn()
+        await flush()
+      }
+      now = target
+      await flush()
+    },
+    restartWorker: () => install(),
+    releaseCapture,
+    setCaptureOptions: (opts) => Object.assign(captureCfg, opts),
     fireCreated: (tab) => onCreated && onCreated(tab),
     fireUpdated: (tabId, changeInfo, tab) => onUpdated && onUpdated(tabId, changeInfo, tab),
+    fireActivated: (activeInfo) => {
+      const wid = activeInfo && activeInfo.windowId != null ? activeInfo.windowId : null
+      for (const t of liveTabs) {
+        if (wid == null || (t.windowId ?? 1) === wid) t.active = false
+      }
+      const target = liveTabs.find((t) => t.id === activeInfo?.tabId)
+      if (target) {
+        target.active = true
+        target.lastAccessed = now
+      }
+      if (onActivated) onActivated(activeInfo)
+    },
     fireRemoved: (tabId, info) => {
       const idx = liveTabs.findIndex((t) => t.id === tabId)
       if (idx >= 0) liveTabs.splice(idx, 1)
@@ -1152,7 +1235,11 @@ const backgroundHarness = ({tabs = [], favorites = [], brokenSyncGet = false, bo
       if (title !== undefined) tab.title = title
       return {...tab}
     },
+    get cacheScreenshot() { return whitebox('cacheScreenshot') },
+    get parseScreenshotCache() { return whitebox('parseScreenshotCache') },
+    get getProtectedTabIds() { return whitebox('getProtectedTabIds') },
   }
+  return handle
 }
 
 await safeOkAsync('NEW-03: GET_TABS 固定项优先且带 favorite 标记', async () => {
@@ -1602,6 +1689,195 @@ safeOk('COMMAND-03: background onCommand 同时分发 switch-tabs 与 open-searc
   const okDist = actions.filter((a) => a === 'TOGGLE_SWITCHER').length === 1 &&
     actions.filter((a) => a === 'TOGGLE_SEARCH').length === 1 && actions.length === 2
   return [installed && okDist, `installed=${installed} actions=${actions.join(',')}`]
+})
+
+// ---- 10f. CAP-01~CAP-12：缩略图交叉污染 / 并发竞态 / MRU 前 5 与固定项保护 ----
+const capCache = (bg) => bg.sessionStore.screenshotCache
+const capEntries = (bg) => {
+  const raw = capCache(bg)
+  return raw && raw.v === 2 ? (raw.entries || {}) : (raw || {})
+}
+const capOrder = (bg) => {
+  const raw = capCache(bg)
+  return raw && raw.v === 2 ? raw.order : Object.keys(raw || {}).map(Number)
+}
+const capGet = (bg, id) => capEntries(bg)[String(id)]
+const capHas = (bg, id) => Object.prototype.hasOwnProperty.call(capEntries(bg), String(id))
+const capTabs = (n, {windowId = 1, favorites = [], active = 1} = {}) => Array.from({length: n}, (_, i) => ({
+  id: i + 1, windowId, index: i, active: i + 1 === active,
+  url: `https://t${i + 1}.com/`, title: `T${i + 1}`,
+  lastAccessed: favorites.includes(i + 1) ? 10 : 1000 - i,
+}))
+
+await safeOkAsync('CAP-01: P0 交叉污染 — 500ms 定时器绑定 activeInfo 且抓前校验 active', async () => {
+  const bg = backgroundHarness({tabs: capTabs(2)})
+  bg.fireActivated({tabId: 1, windowId: 1})
+  await bg.tick(300)
+  bg.fireActivated({tabId: 2, windowId: 1})
+  await bg.tick(500)
+  const first = bg.captureCalls.length === 1 && capGet(bg, 2) === 'data:image/jpeg;base64,cap-2' && !capHas(bg, 1)
+  const bg2 = backgroundHarness({tabs: capTabs(2)})
+  bg2.fireActivated({tabId: 1, windowId: 1})
+  // 只改 active 不发 activated：500ms 到点不得给旧 tab 写图
+  bg2.liveTabs[0].active = false
+  bg2.liveTabs[1].active = true
+  await bg2.tick(500)
+  const second = bg2.captureCalls.length === 0 && !capHas(bg2, 1) && !capHas(bg2, 2)
+  return [first && second,
+    `calls=${bg.captureCalls.length} cache=${JSON.stringify(capCache(bg))} calls2=${bg2.captureCalls.length}`]
+})
+
+await safeOkAsync('CAP-02: P0 显式 windowId — 跨窗口激活只抓目标窗口', async () => {
+  const bg = backgroundHarness({tabs: [
+    {id: 10, windowId: 1, active: true, index: 0, url: 'https://a.com/', lastAccessed: 100},
+    {id: 20, windowId: 2, active: false, index: 0, url: 'https://b.com/', lastAccessed: 50},
+  ]})
+  bg.fireActivated({tabId: 20, windowId: 2})
+  await bg.tick(500)
+  return [
+    bg.captureCalls.length === 1 && bg.captureCalls[0].windowId === 2 &&
+    capGet(bg, 20) === 'data:image/jpeg;base64,cap-20' && !capHas(bg, 10),
+    `calls=${JSON.stringify(bg.captureCalls)} cache=${JSON.stringify(capCache(bg))}`,
+  ]
+})
+
+await safeOkAsync('CAP-03: P0 在途切换 — captureVisibleTab resolve 后二次校验 active', async () => {
+  let bg
+  bg = backgroundHarness({
+    tabs: capTabs(2),
+    captureHook: () => {
+      for (const t of bg.liveTabs) t.active = false
+      bg.liveTabs[1].active = true
+    },
+  })
+  bg.fireActivated({tabId: 1, windowId: 1})
+  await bg.tick(500)
+  return [bg.captureCalls.length === 1 && !capHas(bg, 1), `cache=${JSON.stringify(capCache(bg))}`]
+})
+
+await safeOkAsync('CAP-04: P1 并发写 — 三次 cacheScreenshot 均落盘且 order 与 entries 一致', async () => {
+  const bg = backgroundHarness()
+  await Promise.all([1, 2, 3].map((id) => bg.cacheScreenshot(id, `d${id}`)))
+  await bg.flush()
+  const order = capOrder(bg)
+  const keys = Object.keys(capEntries(bg)).map(Number)
+  return [
+    [1, 2, 3].every((id) => capGet(bg, id) === `d${id}`) &&
+    order.length === 3 && order.join(',') === keys.join(','),
+    `order=${JSON.stringify(order)} entries=${JSON.stringify(Object.keys(capEntries(bg)))}`,
+  ]
+})
+
+await safeOkAsync('CAP-05: P1 重启恢复写序 — 非升序 order 保留且新抓追加末尾', async () => {
+  const bg = backgroundHarness()
+  bg.sessionStore.screenshotCache = {v: 2, order: [5, 2, 9], entries: {'5': 'd5', '2': 'd2', '9': 'd9'}}
+  bg.restartWorker()
+  await bg.cacheScreenshot(4, 'd4')
+  await bg.flush()
+  const order = capOrder(bg)
+  return [Array.isArray(order) && order.slice(0, 4).join(',') === '5,2,9,4',
+    `order=${JSON.stringify(order)}`]
+})
+
+await safeOkAsync('CAP-06: P1 旧扁平兼容 — 读出缩略图、升级 v2 且重启后保序', async () => {
+  const bg = backgroundHarness({tabs: capTabs(9)})
+  bg.sessionStore.screenshotCache = {'5': 'd5', '2': 'd2', '9': 'd9'}
+  const r = await bg.ask({action: 'GET_TABS'})
+  const got = Object.fromEntries((r?.tabs || []).map((t) => [t.id, t.thumbnail]))
+  // GET_TABS 仅返回切换器前 5 项（2、5 在内），9 的 payload 从升级后的 session 校验
+  const upgraded = capCache(bg)?.v === 2 && capOrder(bg).join(',') === '2,5,9' &&
+    capGet(bg, 2) === 'd2' && capGet(bg, 5) === 'd5' && capGet(bg, 9) === 'd9'
+  bg.restartWorker()
+  const r2 = await bg.ask({action: 'GET_TABS'})
+  const got2 = Object.fromEntries((r2?.tabs || []).map((t) => [t.id, t.thumbnail]))
+  const upgradedAfterRestart = capCache(bg)?.v === 2 && capOrder(bg).join(',') === '2,5,9' &&
+    capGet(bg, 2) === 'd2' && capGet(bg, 5) === 'd5' && capGet(bg, 9) === 'd9'
+  return [
+    got[5] === 'd5' && got[2] === 'd2' && upgraded && got2[5] === 'd5' && got2[2] === 'd2' &&
+    upgradedAfterRestart,
+    `got=${JSON.stringify(got)} upgraded=${upgraded} after=${upgradedAfterRestart} cache=${JSON.stringify(capCache(bg))}`,
+  ]
+})
+
+await safeOkAsync('CAP-07: P1 onRemoved 不复活 — capture 在途时删 tab 不回写且其它条目不丢', async () => {
+  const bg = backgroundHarness({tabs: capTabs(2), holdCapture: true})
+  await bg.cacheScreenshot(2, 'd2')
+  bg.fireActivated({tabId: 1, windowId: 1})
+  await bg.tick(500)
+  bg.fireRemoved(1)
+  bg.releaseCapture()
+  await bg.flush()
+  return [!capHas(bg, 1) && capGet(bg, 2) === 'd2', `cache=${JSON.stringify(capCache(bg))}`]
+})
+
+await safeOkAsync('CAP-08: P2 上限 20 — 连续写 25 条不超容', async () => {
+  const bg = backgroundHarness()
+  for (let i = 1; i <= 25; i++) await bg.cacheScreenshot(i, `d${i}`)
+  const order = capOrder(bg)
+  return [
+    order.length <= 20 && Object.keys(capEntries(bg)).length <= 20,
+    `order=${order.length} entries=${Object.keys(capEntries(bg)).length}`,
+  ]
+})
+
+await safeOkAsync('CAP-09: P2 MRU 前 5 保护 — 新抓 3 张只淘汰最旧非保护项', async () => {
+  const tabs = capTabs(23).map((t) => ({
+    ...t, lastAccessed: t.id <= 5 ? 1000 - t.id : 100 - t.id,
+  }))
+  const bg = backgroundHarness({tabs})
+  bg.sessionStore.screenshotCache = {
+    v: 2,
+    order: Array.from({length: 20}, (_, i) => i + 1),
+    entries: Object.fromEntries(Array.from({length: 20}, (_, i) => [String(i + 1), `d${i + 1}`])),
+  }
+  for (const id of [21, 22, 23]) await bg.cacheScreenshot(id, `d${id}`)
+  const keep = [1, 2, 3, 4, 5].every((id) => capGet(bg, id) === `d${id}`)
+  const evicted = [6, 7, 8].every((id) => !capHas(bg, id))
+  return [keep && evicted && capOrder(bg).length <= 20,
+    `keep=${keep} evicted=${evicted} order=${JSON.stringify(capOrder(bg))}`]
+})
+
+await safeOkAsync('CAP-10: P2 固定项保护 — 低 MRU 固定 tab 截屏不被淘汰', async () => {
+  const favUrl = 'https://fav30.com/'
+  const tabs = capTabs(30, {favorites: [30]}).map((t) => t.id === 30 ? {...t, url: favUrl} : t)
+  const bg = backgroundHarness({tabs, favorites: ['https://fav30.com']})
+  await bg.cacheScreenshot(30, 'd30')
+  for (let i = 1; i <= 25; i++) await bg.cacheScreenshot(i, `d${i}`)
+  return [capGet(bg, 30) === 'd30' && capOrder(bg).length <= 20,
+    `d30=${capGet(bg, 30)} order=${JSON.stringify(capOrder(bg))}`]
+})
+
+await safeOkAsync('CAP-11: P2 保护数 >20 — 仍受上限约束且保留最近 20 个', async () => {
+  const favorites = Array.from({length: 25}, (_, i) => `https://p${i + 1}.com`)
+  const tabs = favorites.map((url, i) => ({
+    id: i + 1, windowId: 1, index: i, active: i === 24, url: `${url}/`,
+    title: `P${i + 1}`, lastAccessed: 100 - i,
+  }))
+  const bg = backgroundHarness({tabs, favorites})
+  for (let i = 1; i <= 25; i++) await bg.cacheScreenshot(i, `d${i}`)
+  const order = capOrder(bg)
+  return [order.length <= 20 && order.join(',') === Array.from({length: 20}, (_, i) => i + 6).join(','),
+    `order=${JSON.stringify(order)}`]
+})
+
+await safeOkAsync('CAP-12: 受限页 — captureVisibleTab 抛错不重试、无写入、无未处理拒绝', async () => {
+  let unhandled = 0
+  const onUnhandled = () => { unhandled++ }
+  process.on('unhandledRejection', onUnhandled)
+  try {
+    const bg = backgroundHarness({
+      tabs: capTabs(1), captureError: new Error('restricted page'),
+    })
+    bg.fireActivated({tabId: 1, windowId: 1})
+    await bg.tick(500)
+    await new Promise((resolve) => setImmediate(resolve))
+    return [
+      bg.captureCalls.length === 1 && !capHas(bg, 1) && unhandled === 0,
+      `calls=${bg.captureCalls.length} cache=${JSON.stringify(capCache(bg))} unhandled=${unhandled}`,
+    ]
+  } finally {
+    process.off('unhandledRejection', onUnhandled)
+  }
 })
 
 // ---- 汇总 ----

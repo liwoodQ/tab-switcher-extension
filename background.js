@@ -3,41 +3,132 @@
  * 负责管理标签页信息、捕获截图以及处理来自 content script 的消息
  */
 
-// 标签页截图缓存（LRU）：内存 Map + storage.session 持久化。
+// 标签页截图缓存（LRU）：内存 Map + storage.session 有序信封持久化。
 // worker 休眠重启会清空内存，但 session 保留；上限 20 条以控制 session 占用。
+// v2 信封 {v:2, order:[tabId,...], entries:{[tabId]:dataUrl}}：order 为旧→新写序（末尾最新），
+// entries 只做 payload 查表，绝不依赖其对象键枚举顺序（Object.entries 对整数键升序会打乱写序）。
 const MAX_SCREENSHOT_CACHE = 20
 const SCREENSHOT_KEY = 'screenshotCache'
 const screenshotCache = new Map()
+let screenshotRestored = false
+// 保护集合低成本缓存：2 秒内复用；各类 tabs/favorites 事件置脏
+let protectedIdsCache = new Set()
+let protectedDirty = true
+let lastProtectedRefresh = 0
 
-/** 从 storage.session 恢复截图缓存（worker 重启后首次读取时调用） */
-async function restoreScreenshotCache() {
+/**
+ * 解析 session 中的截图缓存：v2 有序信封或旧扁平 {tabId:dataUrl}。
+ * 两种输入统一归一化为 {v:2, order, entries}，旧扁平按数值升序建 order，首次写回即升级 v2。
+ */
+function parseScreenshotCache(raw) {
+  const entries = {}
+  const seen = new Set()
+  const order = []
+  const add = (key, value) => {
+    if (!/^\d+$/.test(key) || seen.has(key) || typeof value !== 'string') return
+    seen.add(key)
+    entries[key] = value
+    order.push(Number(key))
+  }
+  if (raw && raw.v === 2 && Array.isArray(raw.order) && raw.entries && typeof raw.entries === 'object') {
+    for (const id of raw.order) add(String(id), raw.entries[String(id)])
+    // entries 漏在 order 外的键按数值升序补齐
+    for (const key of Object.keys(raw.entries).sort((a, b) => Number(a) - Number(b))) {
+      add(key, raw.entries[key])
+    }
+  } else {
+    const src = raw && typeof raw === 'object' ? raw : {}
+    for (const key of Object.keys(src).sort((a, b) => Number(a) - Number(b))) {
+      add(key, src[key])
+    }
+  }
+  return {v: 2, order, entries}
+}
+
+/** 持久化有序信封到 storage.session；容量不足时静默降级（内存缓存仍可用） */
+async function persistScreenshotCache() {
+  try {
+    await chrome.storage.session.set({[SCREENSHOT_KEY]: {
+      v: 2,
+      order: [...screenshotCache.keys()],
+      entries: Object.fromEntries(screenshotCache),
+    }})
+  } catch {
+    // session 容量不足时静默降级
+  }
+}
+
+/** 淘汰超出上限的旧条目；切换器可见的前 5 与固定项优先保留（不动内存之外状态） */
+function trimScreenshotCacheInPlace(protectedIds) {
+  if (screenshotCache.size <= MAX_SCREENSHOT_CACHE) return
+  const prot = [...screenshotCache.keys()].filter((id) => protectedIds.has(id))
+  if (prot.length >= MAX_SCREENSHOT_CACHE) {
+    const keep = new Set(prot.slice(prot.length - MAX_SCREENSHOT_CACHE))
+    for (const id of [...screenshotCache.keys()]) if (!keep.has(id)) screenshotCache.delete(id)
+    return
+  }
+  for (const id of [...screenshotCache.keys()]) {
+    if (screenshotCache.size <= MAX_SCREENSHOT_CACHE) break
+    if (protectedIds.has(id)) continue
+    screenshotCache.delete(id)
+  }
+}
+
+/** 幂等地从 session 恢复写序：先按 parsed.order 补内存缺失项，再按内存原序追加本次会话条目 */
+async function restoreFromSessionInPlace(protection = protectedIdsCache) {
+  let upgraded = false
   try {
     const r = await chrome.storage.session.get(SCREENSHOT_KEY)
-    const obj = r[SCREENSHOT_KEY] || {}
-    // 只补内存里没有的，保留本次会话刚抓的新截图
-    for (const [k, v] of Object.entries(obj)) {
-      const id = Number(k)
-      if (!screenshotCache.has(id)) screenshotCache.set(id, v)
+    const raw = r[SCREENSHOT_KEY]
+    upgraded = !!raw && (raw.v !== 2 || !Array.isArray(raw.order) || !raw.entries || typeof raw.entries !== 'object')
+    const parsed = parseScreenshotCache(raw)
+    const merged = new Map()
+    for (const id of parsed.order) {
+      if (!screenshotCache.has(id)) merged.set(id, parsed.entries[String(id)])
     }
+    for (const [id, dataUrl] of screenshotCache) merged.set(id, dataUrl)
+    screenshotCache.clear()
+    for (const [id, dataUrl] of merged) screenshotCache.set(id, dataUrl)
   } catch {
     // 存储不可用时静默降级
   }
+  trimScreenshotCacheInPlace(protection)
+  screenshotRestored = true
+  // 旧扁平格式首次读取即升级写回 v2 有序信封
+  if (upgraded) await persistScreenshotCache()
 }
 
-/** 写入截图缓存并在容量内持久化到 storage.session */
-async function cacheScreenshot(tabId, dataUrl) {
-  // 先删后插，保证最新条目排在 Map 末尾
-  screenshotCache.delete(tabId)
-  screenshotCache.set(tabId, dataUrl)
-  while (screenshotCache.size > MAX_SCREENSHOT_CACHE) {
-    screenshotCache.delete(screenshotCache.keys().next().value)
-  }
-  try {
-    await chrome.storage.session.set({[SCREENSHOT_KEY]: Object.fromEntries(screenshotCache)})
-  } catch {
-    // session 容量不足时静默降级：内存缓存仍可用
-  }
+/** 所有截图缓存读-改-写串行化；首次操作前必先恢复 session 全量状态，防空 Map 覆写 */
+let screenshotQueue = Promise.resolve()
+async function withScreenshotQueue(mutator) {
+  const run = screenshotQueue.then(async () => {
+    if (!screenshotRestored) await restoreFromSessionInPlace()
+    return mutator()
+  })
+  screenshotQueue = run.catch(() => {})
+  return run
 }
+
+/** worker 重启后首次读取时恢复截图缓存 */
+async function restoreScreenshotCache() {
+  return withScreenshotQueue(restoreFromSessionInPlace)
+}
+
+/** 写入截图缓存并按写序持久化；与 onRemoved 共用队列，避免并发覆写与在途复活 */
+async function cacheScreenshot(tabId, dataUrl) {
+  if (tabId == null || typeof dataUrl !== 'string') return
+  const protection = await getProtectedTabIds()
+  return withScreenshotQueue(async () => {
+    if (removedTabIds.has(tabId)) return
+    screenshotCache.delete(tabId)
+    screenshotCache.set(tabId, dataUrl)
+    trimScreenshotCacheInPlace(protection)
+    await persistScreenshotCache()
+  })
+}
+
+/** 已关闭的 tabId：在途 capture 落盘前据此丢弃，防复活已删条目 */
+const removedTabIds = new Set()
 
 // 切换条最多展示的标签页数量（固定项优先，其余按最近访问排序）
 const MAX_SWITCHER_TABS = 5
@@ -189,6 +280,46 @@ async function getFavoriteUrls() {
   }
 }
 
+/** 当前窗口切换器前 5 + 跨窗口所有固定 tabId；2 秒内复用缓存，异常时保留旧集合 */
+async function getProtectedTabIds() {
+  if (!protectedDirty && Date.now() - lastProtectedRefresh < 2000) return protectedIdsCache
+  try {
+    const [tabs, favUrls] = await Promise.all([chrome.tabs.query({}), getFavoriteUrls()])
+    const favSet = new Set(favUrls.map((u) => normalizeUrlForMatch(u)).filter(Boolean))
+    const isFav = (t) => favSet.has(normalizeUrlForMatch(t?.url || ''))
+    const ordered = [...(tabs || [])].sort(
+      (a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0) || a.index - b.index,
+    )
+    const favFirst = [...ordered.filter(isFav), ...ordered.filter((t) => !isFav(t))]
+    const currentWindow = chrome.windows?.WINDOW_ID_CURRENT ?? 1
+    const top5 = favFirst
+      .filter((t) => (t.windowId ?? 1) === currentWindow && t.id != null)
+      .slice(0, MAX_SWITCHER_TABS)
+      .map((t) => t.id)
+    protectedIdsCache = new Set([...top5, ...favFirst.filter(isFav).map((t) => t.id).filter((id) => id != null)])
+    lastProtectedRefresh = Date.now()
+    protectedDirty = false
+  } catch {
+    // 查询失败时保留上一次保护集合
+  }
+  return protectedIdsCache
+}
+
+/** 刷新保护集合缓存（getAllTabs 已有全量 tabs/favUrls，顺手复用免二次查询） */
+function refreshProtectedIdsFrom(tabs, favSet) {
+  const isFav = (t) => favSet.has(normalizeUrlForMatch(t?.url || ''))
+  const ordered = [...tabs].sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0) || a.index - b.index)
+  const favFirst = [...ordered.filter(isFav), ...ordered.filter((t) => !isFav(t))]
+  const currentWindow = chrome.windows?.WINDOW_ID_CURRENT ?? 1
+  const top5 = favFirst
+    .filter((t) => (t.windowId ?? 1) === currentWindow && t.id != null)
+    .slice(0, MAX_SWITCHER_TABS)
+    .map((t) => t.id)
+  protectedIdsCache = new Set([...top5, ...favFirst.filter(isFav).map((t) => t.id).filter((id) => id != null)])
+  lastProtectedRefresh = Date.now()
+  protectedDirty = false
+}
+
 /**
  * 获取当前窗口最近访问的标签页（固定项优先 + MRU，最多 5 个，附带截图与书签名称）
  * @returns {Promise<Array>} 标签页对象数组
@@ -209,6 +340,7 @@ async function getAllTabs() {
     ...tabs.filter((t) => favSet.has(normalizeUrlForMatch(t.url || ''))),
     ...tabs.filter((t) => !favSet.has(normalizeUrlForMatch(t.url || ''))),
   ]
+  refreshProtectedIdsFrom(tabs, favSet)
   // 切片前对全部 tab 落锁：第 6 名及以后稍后进入前 5 时仍保持书签名
   const pinned = await autoPinByBookmarkUrl(tabs, bookmarkTitles)
 
@@ -227,30 +359,56 @@ async function getAllTabs() {
 }
 
 /**
- * 捕获当前活动标签页的截图
- * 注意：只能捕获当前可见的标签页
+ * 捕获预期活动标签页的截图：
+ * 1) 抓前按显式 windowId 校验 active；2) 抓后再校验一次，丢弃在途切换的旧图；
+ * 3) await cacheScreenshot；受限页仅记日志不重试。
  */
-async function captureCurrentTab() {
+async function captureCurrentTab(expectedTabId, windowId) {
+  const q = windowId != null ? {active: true, windowId} : {active: true, currentWindow: true}
   try {
-    const tabs = await chrome.tabs.query({active: true, currentWindow: true})
-    if (tabs.length === 0) return
-
-    const activeTab = tabs[0]
+    const first = await chrome.tabs.query(q)
+    const activeTab = first?.[0]
+    if (!activeTab || activeTab.id == null) return
+    if (expectedTabId != null && activeTab.id !== expectedTabId) return
+    if (windowId != null && activeTab.windowId != null && activeTab.windowId !== windowId) return
 
     // 某些页面（如 chrome://）无法捕获，会抛出错误
     // format: 'jpeg', quality: 20 以减少内存占用
-    const dataUrl = await chrome.tabs.captureVisibleTab(null, {format: 'jpeg', quality: 20})
+    const dataUrl = await chrome.tabs.captureVisibleTab(
+      windowId != null ? windowId : activeTab.windowId,
+      {format: 'jpeg', quality: 20},
+    )
 
-    if (dataUrl) {
-      cacheScreenshot(activeTab.id, dataUrl)
-    }
+    // 在途二次校验：resolve 期间若已切走，丢弃该截图
+    const second = await chrome.tabs.query(q)
+    const stillActive = second?.[0]
+    if (!stillActive || stillActive.id !== activeTab.id ||
+        (windowId != null && stillActive.windowId != null && stillActive.windowId !== windowId)) return
+
+    if (dataUrl) await cacheScreenshot(activeTab.id, dataUrl)
   } catch (error) {
     console.log('无法捕获截图 (可能是受限页面):', error)
   }
 }
 
+// onActivated 与 onUpdated 共用一条 500ms 防抖 timer，天然满足每秒 2 次上限；
+// 定时器绑定 activeInfo，到点前若再次切换则取消旧任务，避免错挂到「此刻」active。
+let pendingCaptureTimer = null
+let pendingCaptureToken = 0
+function scheduleCapture(tabId, windowId, delayMs = 500) {
+  if (tabId == null || removedTabIds.has(tabId)) return
+  if (pendingCaptureTimer != null) clearTimeout(pendingCaptureTimer)
+  const token = ++pendingCaptureToken
+  pendingCaptureTimer = setTimeout(() => {
+    pendingCaptureTimer = null
+    if (token !== pendingCaptureToken) return
+    captureCurrentTab(tabId, windowId)
+  }, delayMs)
+}
+
 // 新标签页创建时按当前 URL 自动落锁（书签打开后 SPA 可能立刻改 URL，需尽早锁定）
 chrome.tabs.onCreated.addListener((tab) => {
+  protectedDirty = true
   if (tab && tab.id != null && (tab.url || tab.pendingUrl)) {
     autoPinByBookmarkUrl([{id: tab.id, url: tab.url || tab.pendingUrl}])
   }
@@ -258,29 +416,27 @@ chrome.tabs.onCreated.addListener((tab) => {
 
 // 监听标签页更新，加载完成时尝试截图并按书签 URL 自动落锁
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (changeInfo.status === 'complete' && tab.active) {
-    captureCurrentTab()
+  protectedDirty = true
+  if (changeInfo.status === 'complete' && tab && tab.active) {
+    scheduleCapture(tab.id, tab.windowId, 500)
   }
   const url = changeInfo.url || (changeInfo.status === 'complete' && tab && tab.url)
   if (url) autoPinByBookmarkUrl([tab || {id: tabId, url}])
 })
 
-// 监听标签页激活，激活后稍作延迟截图（等待渲染）
+// 监听标签页激活，激活后稍作延迟截图（等待渲染），绑定 activeInfo 防交叉污染
 chrome.tabs.onActivated.addListener((activeInfo) => {
-  setTimeout(() => {
-    captureCurrentTab()
-  }, 500)
+  protectedDirty = true
+  if (activeInfo && activeInfo.tabId != null) scheduleCapture(activeInfo.tabId, activeInfo.windowId, 500)
 })
 
 // 监听标签页关闭，清理截图缓存（内存 + session）与锁定的书签名
 chrome.tabs.onRemoved.addListener((tabId) => {
-  screenshotCache.delete(tabId)
-  chrome.storage.session.get(SCREENSHOT_KEY).then((r) => {
-    const obj = r[SCREENSHOT_KEY] || {}
-    if (String(tabId) in obj) {
-      delete obj[String(tabId)]
-      chrome.storage.session.set({[SCREENSHOT_KEY]: obj}).catch(() => {})
-    }
+  removedTabIds.add(tabId)
+  protectedDirty = true
+  withScreenshotQueue(async () => {
+    screenshotCache.delete(tabId)
+    await persistScreenshotCache()
   })
   withPinned((pinned) => {
     delete pinned[String(tabId)]
@@ -345,6 +501,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     getFavoriteUrls().then((urls) => {
       const isFavorite = !urls.includes(target)
       const next = isFavorite ? [target, ...urls].slice(0, MAX_FAVORITES) : urls.filter((u) => u !== target)
+      protectedDirty = true
       chrome.storage.sync.set({[FAVORITE_KEY]: next}, () => {
         sendResponse({favoriteUrls: next, isFavorite})
       })
