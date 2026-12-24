@@ -38,6 +38,7 @@ class SearchUI {
     this.list = null
     this.searchTimer = null
     this.searchRequestId = 0
+    this.isComposing = false
 
     this.init()
   }
@@ -100,22 +101,30 @@ class SearchUI {
   }
 
   bindEvents() {
-    // 输入事件：150ms 防抖，避免每个字符都触发 tabs/bookmarks/history 三次查询
-    this.input.addEventListener('input', (e) => {
-      const query = e.target.value
+    // IME 组合开始：取消在途防抖，避免已计时的拼音中间态被提交
+    this.input.addEventListener('compositionstart', () => {
+      this.isComposing = true
       if (this.searchTimer) {
         clearTimeout(this.searchTimer)
         this.searchTimer = null
       }
-      if (!query) {
-        this.handleSearch(query)
-        return
-      }
-      this.searchTimer = setTimeout(() => this.handleSearch(query), 150)
     })
 
-    // 键盘导航
+    // 组合结束：以 input.value（而非 e.data）作为最终词，走同一 150ms 防抖
+    this.input.addEventListener('compositionend', () => {
+      this.isComposing = false
+      this.scheduleSearch(this.input.value)
+    })
+
+    // 输入事件：150ms 防抖；组合期跳过，兼容 Chromium 与 WebKit 的 input/compositionend 顺序差异
+    this.input.addEventListener('input', (e) => {
+      if (this.isComposing || Shared.isComposingEvent(e)) return
+      this.scheduleSearch(e.target.value)
+    })
+
+    // 键盘导航：IME 组合期不拦截 Enter / 方向键，交由输入法确认候选词
     this.input.addEventListener('keydown', (e) => {
+      if (this.isComposing || Shared.isComposingEvent(e)) return
       if (e.key === 'ArrowDown') {
         e.preventDefault()
         this.moveSelection(1)
@@ -129,10 +138,24 @@ class SearchUI {
     })
   }
 
+  /** 输入调度：150ms 防抖，空查询立即重载初始列表；input 与 compositionend 共用 */
+  scheduleSearch(query) {
+    if (this.searchTimer) {
+      clearTimeout(this.searchTimer)
+      this.searchTimer = null
+    }
+    if (!query) {
+      this.handleSearch(query)
+      return
+    }
+    this.searchTimer = setTimeout(() => this.handleSearch(query), 150)
+  }
+
   show() {
     if (this.isVisible) return
 
     this.isVisible = true
+    this.isComposing = false
     this.container.classList.remove('hidden')
     this.input.value = ''
     // commands 从 iframe 唤出时焦点可能仍留在页面，先聚焦主 frame 再聚焦输入框
@@ -147,6 +170,7 @@ class SearchUI {
     if (!this.isVisible) return
 
     this.isVisible = false
+    this.isComposing = false
     this.container.classList.add('hidden')
     // 清理在途防抖，避免隐藏后仍触发查询
     if (this.searchTimer) {

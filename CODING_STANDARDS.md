@@ -13,6 +13,7 @@ Review 阶段读这份。实现阶段的导航见 `AGENTS.md`。机械性约束�
 ## 异步与数据流
 
 - 搜索输入有 150ms 防抖 + `searchRequestId` 丢弃过期响应；新增异步查询沿用此模式。
+- IME 组合态统一用 `Shared.isComposingEvent()` 判定：组合期 `input` 不发起 `SEARCH`、input `keydown` 不 `preventDefault` 也不执行动作、`content.js:handleKeydown` 入口短路；最终查询在 `compositionend` 后以 `input.value`（不读 `e.data`）走同一 150ms 防抖，兼容 Chromium/WebKit 事件顺序，不加额外的确认后时间抑制窗。
 - service worker 会休眠重启：需要跨重启存活的状态放 `chrome.storage.session`（截图缓存 `SCREENSHOT_KEY`、书签名锁定 `TAB_BOOKMARK_KEY`），不要只用内存 Map。
 - 标签页相关操作集中在 `background.js`；content script 只发消息，不直接调 `chrome.tabs.*`。
 

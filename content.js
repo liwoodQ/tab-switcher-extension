@@ -330,6 +330,8 @@ function isShortcutMatch(event, shortcutConfig) {
 // 监听键盘事件（capture 阶段：先于页面自身监听器执行，可靠拦截 Cmd+D 等浏览器默认行为）
 function handleKeydown(event) {
   if (!isExtensionAlive()) return
+  // IME 组合期（拼音候选未确认）：Esc 用于取消候选词，快捷键/Enter 均由输入法消费，扩展不拦截
+  if (Shared.isComposingEvent(event)) return
   // 1. 检查标签页切换快捷键
   if (isShortcutMatch(event, shortcuts.tab)) {
     event.preventDefault()

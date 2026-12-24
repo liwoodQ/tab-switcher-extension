@@ -66,6 +66,11 @@ var Shared = (function () {
     return b.modifiers.every((m) => seen.has(m))
   }
 
+  /** IME 组合期事件判定：拼音候选未确认时不得触发快捷键/搜索动作 */
+  function isComposingEvent(event) {
+    return !!(event && (event.isComposing || event.keyCode === 229))
+  }
+
   return {
     IS_MAC,
     DEFAULT_TAB_SHORTCUT,
@@ -76,5 +81,6 @@ var Shared = (function () {
     isLegacyDefault,
     isValidShortcut,
     shortcutsEqual,
+    isComposingEvent,
   }
 })()

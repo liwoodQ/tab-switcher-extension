@@ -2,7 +2,21 @@
 
 > 仅保留最近 5 个版本；更早见 `docs/CHANGELOG-archive.md`，完整提交记录见 `git log`。最近更新：2026-12-24。
 
-## 当前版本：v1.1.28（修复 commands 唤出切换器后焦点留在 iframe，2026-12-24）
+## 当前版本：v1.1.29（修复中文输入法回车直接触发拼音搜索，2026-12-24）
+
+- 现象：中文拼音输入法下在搜索框输入拼音，尚未确认候选词时就被当作搜索词发出；按回车确认候选词反而直接用拼音打开了搜索引擎，并把拼音写入最近搜索词；用 Esc 取消候选词时会误关搜索面板/切换器。
+- 根因：全仓缺少 IME 组合态处理。组合期 `input` 事件把拼音字母作为 `value`，150ms 防抖发出 `SEARCH(拼音)` 并生成 `search-engine` 项；Enter 确认候选词时 `search-ui.js` 的 input `keydown` 无 `isComposing` 守卫，直接 `executeAction()`；同时 `content.js` 的 document capture `handleKeydown` 在 Esc 取消候选词时误关面板。
+- 方案（Shared 统一判定 + SearchUI composition 状态机 + content.js 入口短路；`options.js` 不在本次范围）：
+  - `shared.js`：新增 `isComposingEvent(event)`（`event.isComposing || event.keyCode === 229`）统一判定组合期事件。
+  - `search-ui.js`：新增 `isComposing` 状态与 `scheduleSearch(query)`（共用 150ms 防抖、空查询立即重载初始列表）；`compositionstart` 置位并取消在途防抖；`compositionend` 复位并以 `input.value`（不读 `e.data`）调度最终词；组合期 `input` 跳过、`keydown` 不 `preventDefault` 也不执行动作，兼容 Chromium 与 WebKit 的 `input`/`compositionend` 顺序差异；`show()`/`hide()` 复位组合态。
+  - `content.js`：`handleKeydown` 入口对 `Shared.isComposingEvent(event)` 短路，组合期 Esc/快捷键均由输入法消费。
+  - `check.mjs`：`searchUIHarness` 补 `fireInput` 扩展、`fireComposition`、`fireKeydown`；新增 IME-01~10 断言。
+  - `AGENTS.md` / `CODING_STANDARDS.md`：同步 IME 组合态防护协议与手动验证项。
+- 验证：先补断言确认红阶段 **142/150**（8 条失败：IME-01/02/03/05/06/07/09/10；IME-04 的 WebKit 顺序与 IME-08 的非 IME 基线在旧代码上本就通过）；改码后 **150/150** 全绿，`git diff --check` 通过，5 个 JS `node --check` 通过，原 140 条断言无回归。
+- 待用户手动验证：切到中文拼音输入法，在搜索框输入拼音时列表不出现拼音搜索项、不发出搜索请求；按 Enter 确认候选词后仅中文生效且面板不关闭，随后再按 Enter 用最终中文执行搜索并写入最近搜索词；按 Esc 取消候选词不关闭搜索面板/切换器；非 IME 状态下 Enter、方向键、Esc 行为不变。
+- 版本归档：`v1.1.24` 按"仅保留最近 5 个版本"约定移入 `docs/CHANGELOG-archive.md`。
+
+## 历史版本：v1.1.28（修复 commands 唤出切换器后焦点留在 iframe，2026-12-24）
 
 - 现象：焦点在子 iframe 中时，Cmd+E 经 `chrome.commands` 唤出切换器后，再按 `e` 不能移动、Enter/Escape 都没反应，切换器一直停在那里；鼠标点击卡片可以切换。
 - 根因：主 frame 的 `document` capture 监听（`keydown`/`keyup`）收不到焦点仍在子 iframe 时的后续按键；v1.1.25 删除过滤输入框时顺带删掉了 `showSwitcher()` 中把焦点拉回主 frame 的副作用，而同次提交给 `search-ui.js:show()` 补了 `window.focus()` + `input.focus()`，导致两套 UI 行为不对称。
@@ -60,21 +74,4 @@
 - 待用户手动验证：搜索面板弹起后无灰罩、点页面空白处不关闭；把焦点移到页面其它元素后按 Escape 能关闭搜索；切换器按住修饰键唤出、方向键选择、松开即切且无过滤输入框；切换器打开途中切到搜索只显示搜索面板；点击星标固定/取消固定且不误切 tab。
 - 版本归档：`v1.1.20` 按"仅保留最近 5 个版本"约定移入 `docs/CHANGELOG-archive.md`。
 
-## 历史版本：v1.1.24（修复 SPA 路由导致切换器书签名丢失，2026-12-23）
-
-- 现象：从搜索面板点书签打开新标签页后，现代路由 SPA 在域名不变的情况下立刻改写 URL（hash 或 pathname）与页面标题；切换器显示的名称不再是书签名称，而是回退成页面标题。
-- 根因：
-  - C1 主因：书签项走 `SWITCH_OR_OPEN_URL` 只传 `url`，`chrome.tabs.create` 回调丢弃 `tab.id` 且未写 `TAB_BOOKMARK_KEY`；SPA 改 URL/title 后，惰性落锁时已查不到原始书签 URL，只能回退 `tab.title`。
-  - C2：`getBookmarkTitleMap()` 用原始 `node.url` 建键、查找用原始 `tab.url` 精确匹配，`safeUrl` 补 `/`、hash/尾斜杠差异都会失配。
-  - 加重 C3（`decorateTabsWithBookmarkTitles` 只读不写）与 C4（`getAllTabs` 先 `slice(0,5)` 再落锁）。
-  - 明确否决按 origin 兜底：同域名多书签会串名；pathname 路由 SPA 唯一可靠解是显式 provenance 落锁。
-- 方案：
-  - `search-ui.js`：bookmark 项在 `SWITCH_OR_OPEN_URL` 中附 `bookmarkTitle: item.title.trim()`，history 项保持不变。
-  - `background.js`：新增 `withPinned()` 串行读-改-写队列、`pinBookmarkTitle()` 显式落锁、`autoPinByBookmarkUrl()` 批量自动落锁；新增 `bookmarkKey()`（保留 query/hash、去尾斜杠）与 `lookupBookmarkTitle()`（精确优先、hash 退回基键、不按 origin 兜底）；`getAllTabs()` 在切片前对全部 tab 落锁、`decorateTabsWithBookmarkTitles()` 补齐落锁；新增 `chrome.tabs.onCreated` 与 `onUpdated` 自动落锁；`onRemoved` 纳入同一队列；`SWITCH_OR_OPEN_URL` 在 `sendResponse` 前落盘（命中已有 tab 时可纠正旧锁）。
-  - `check.mjs`：`backgroundHarness` 升级为有状态 session + 书签树 + tabs 事件捕获 + 队列收敛 `flush()`；新增 PIN-01~PIN-14 断言（核心回归、pathname 路由、provenance 传递、onCreated/onUpdated、尾斜杠、同域名/多 hash/query 护栏、第 6 名及以后、查询侧补齐、已有锁保护、并发清理、AGENTS 存储键清单）。
-  - `AGENTS.md`：同步存储键清单、三条落锁入口与已知限制。
-- 验证：先补断言确认红阶段 **100/110**（10 条 PIN 失败：01/02/03/04/05/06/10/11/12/14）；改码后 **110/110** 全绿。
-- 待用户手动验证：搜索面板点书签「我的工作台」打开新标签页 → SPA 跳到 `#/dashboard` 或 `/workspace/42` → 唤出切换器与搜索面板均仍显示「我的工作台」；同域名不同书签（`/`、`/settings`、`?tab=1`、多 `#`）互不串名；关闭该 tab 后重开不残留旧锁。
-- 版本归档：`v1.1.19` 按"仅保留最近 5 个版本"约定移入 `docs/CHANGELOG-archive.md`。
-
-查看更早版本（v1.1.23 及以前）见 `docs/CHANGELOG-archive.md`，完整提交记录见 `git log`。
+查看更早版本（v1.1.24 及以前）见 `docs/CHANGELOG-archive.md`，完整提交记录见 `git log`。

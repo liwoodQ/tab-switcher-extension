@@ -982,7 +982,18 @@ const searchUIHarness = ({
   return {
     root, ui, sent, opens, sessionStore, documentListeners, flush, tick,
     fireDocument: (type, ev) => (documentListeners[type] || []).forEach((fn) => fn(ev)),
-    fireInput: (value) => (ui.input.listeners.input || []).forEach((fn) => fn({target: {value}})),
+    fireInput: (value, extra = {}) => (ui.input.listeners.input || []).forEach((fn) => fn({target: {value}, ...extra})),
+    fireComposition: (type, value, extra = {}) => {
+      ui.input.value = value
+      const ev = {target: {value}, ...extra}
+      ;(ui.input.listeners[type] || []).forEach((fn) => fn(ev))
+      return ev
+    },
+    fireKeydown: (key, extra = {}) => {
+      const ev = keyEvent(key, extra)
+      ;(ui.input.listeners.keydown || []).forEach((fn) => fn(ev))
+      return ev
+    },
     releaseGetAllTabs: (response = {tabs: tabs.slice(), history: history.slice()}) => {
       const cb = pendingGetAllTabs.shift()
       if (cb) cb(response)
@@ -1822,6 +1833,155 @@ safeOk('INIT-08: MIN_INITIAL_ITEMS 常量与 AGENTS.md 协议一致', () => {
     SRC_SEARCH_UI.includes('MIN_INITIAL_ITEMS = 6') &&
     !!row && row.includes('recentCount') && row.includes('history'),
     `row=${row || 'missing'}`,
+  ]
+})
+
+// ---- 10e. 中文拼音输入法组合态防护（IME-01~10）----
+await safeOkAsync('IME-01: composition 期间 input 不触发 SEARCH', async () => {
+  const h = searchUIHarness()
+  h.fireComposition('compositionstart', '')
+  h.fireInput('pin', {isComposing: true})
+  h.fireInput('pinyin', {isComposing: true})
+  await h.tick(500)
+  const searches = h.sent.filter((m) => m.action === 'SEARCH')
+  return [
+    h.ui.isComposing === true && h.ui.searchTimer === null && searches.length === 0,
+    `isComposing=${h.ui.isComposing} timer=${h.ui.searchTimer} searches=${searches.length}`,
+  ]
+})
+
+await safeOkAsync('IME-02: composition 期间 Enter 不 executeAction / 不 window.open / 不写 recentSearchTerms', async () => {
+  const h = searchUIHarness()
+  h.ui.isVisible = true
+  h.fireComposition('compositionstart', '')
+  h.fireInput('pin', {isComposing: true})
+  await h.tick(150)
+  h.ui.items = [{type: 'search-engine', title: 'pin', url: 'pin', favIconUrl: 'search'}]
+  h.ui.selectedIndex = 0
+  const ev = h.fireKeydown('Enter', {isComposing: true, keyCode: 229})
+  await h.flush()
+  return [
+    h.opens.length === 0 && h.sessionStore.recentSearchTerms.length === 0 &&
+      h.ui.isVisible === true && ev.defaultPrevented !== true,
+    `opens=${h.opens.length} recent=${JSON.stringify(h.sessionStore.recentSearchTerms)} visible=${h.ui.isVisible} prevented=${ev.defaultPrevented}`,
+  ]
+})
+
+await safeOkAsync('IME-03: compositionend 后按最终中文查询（Chromium 顺序、去重）', async () => {
+  const h = searchUIHarness()
+  h.fireComposition('compositionstart', '')
+  h.fireInput('pin', {isComposing: true})
+  h.fireComposition('compositionend', '中文')
+  h.fireInput('中文', {isComposing: false})
+  await h.tick(150)
+  const queries = h.sent.filter((m) => m.action === 'SEARCH').map((m) => m.query)
+  return [
+    h.ui.isComposing === false && queries.join(',') === '中文',
+    `isComposing=${h.ui.isComposing} queries=${JSON.stringify(queries)}`,
+  ]
+})
+
+await safeOkAsync('IME-04: compositionend 后按最终中文查询（WebKit 顺序）', async () => {
+  const h = searchUIHarness()
+  h.fireComposition('compositionstart', '')
+  h.fireInput('pin', {isComposing: true})
+  h.fireInput('中文', {isComposing: true})
+  h.fireComposition('compositionend', '中文')
+  await h.tick(150)
+  const queries = h.sent.filter((m) => m.action === 'SEARCH').map((m) => m.query)
+  return [queries.join(',') === '中文', `queries=${JSON.stringify(queries)}`]
+})
+
+await safeOkAsync('IME-05: compositionend 后首次 Enter 正常执行中文搜索', async () => {
+  const h = searchUIHarness()
+  h.ui.isVisible = true
+  h.fireComposition('compositionstart', '')
+  h.fireInput('zhong', {isComposing: true})
+  h.fireComposition('compositionend', '中文')
+  await h.tick(150)
+  const ev = h.fireKeydown('Enter', {keyCode: 13, isComposing: false})
+  await h.flush()
+  return [
+    h.opens.length === 1 && h.opens[0][0].includes(encodeURIComponent('中文')) &&
+      h.sessionStore.recentSearchTerms[0] === '中文' && h.ui.isVisible === false &&
+      ev.defaultPrevented === true,
+    `opens=${JSON.stringify(h.opens)} recent=${JSON.stringify(h.sessionStore.recentSearchTerms)} visible=${h.ui.isVisible} prevented=${ev.defaultPrevented}`,
+  ]
+})
+
+safeOk('IME-06: composition 期间 Esc 不关闭搜索面板、正常 Esc 仍关闭', () => {
+  const h = contentHarness({tabs: sampleTabs, loadSearchUI: true})
+  h.run('initOverlay()')
+  h.run('toggleSearchUI()')
+  const imeEsc = keyEvent('Escape', {isComposing: true, keyCode: 229})
+  h.fireDocument('keydown', imeEsc)
+  const kept = h.run('searchUI.isVisible') === true && imeEsc.defaultPrevented !== true
+  const normalEsc = keyEvent('Escape', {keyCode: 27})
+  h.fireDocument('keydown', normalEsc)
+  const closed = h.run('searchUI.isVisible') === false && normalEsc.defaultPrevented === true
+  return [kept && closed, `kept=${kept} closed=${closed}`]
+})
+
+safeOk('IME-07: composition 期间切换器 Esc 不误关、正常 Esc 仍关闭', () => {
+  const h = contentHarness({tabs: sampleTabs})
+  h.run('initOverlay()')
+  h.run('showSwitcher()')
+  h.fireDocument('keydown', keyEvent('Escape', {isComposing: true, keyCode: 229}))
+  const kept = h.run('isOverlayVisible') === true &&
+    !h.sent.some((m) => m.action === 'SWITCH_TAB')
+  h.fireDocument('keydown', keyEvent('Escape', {keyCode: 27}))
+  const closed = h.run('isOverlayVisible') === false
+  return [kept && closed, `kept=${kept} closed=${closed}`]
+})
+
+await safeOkAsync('IME-08: 非 composition 状态 Enter / 方向键仍正常执行', async () => {
+  const h = searchUIHarness({tabs: [{id: 1, title: 'Hello Tab', url: 'https://hello.com'}]})
+  h.fireInput('hello')
+  await h.tick(150)
+  h.ui.isVisible = true
+  const down = h.fireKeydown('ArrowDown')
+  const up = h.fireKeydown('ArrowUp')
+  const back = h.ui.selectedIndex
+  const down2 = h.fireKeydown('ArrowDown')
+  const idx = h.ui.selectedIndex
+  const ev = h.fireKeydown('Enter')
+  await h.flush()
+  return [
+    down.defaultPrevented === true && up.defaultPrevented === true &&
+      down2.defaultPrevented === true && idx === 1 && back === 0 &&
+      h.opens.length === 1 && h.sessionStore.recentSearchTerms[0] === 'hello' &&
+      h.ui.isVisible === false && ev.defaultPrevented === true,
+    `idx=${idx} back=${back} opens=${h.opens.length} recent=${JSON.stringify(h.sessionStore.recentSearchTerms)} visible=${h.ui.isVisible}`,
+  ]
+})
+
+safeOk('IME-09: composition 期间 Enter/方向键不拦截', () => {
+  const h = searchUIHarness()
+  h.fireComposition('compositionstart', '')
+  h.fireInput('ni', {isComposing: true})
+  h.ui.items = [{type: 'tab', id: 1}, {type: 'search-engine', url: 'ni'}]
+  h.ui.selectedIndex = 0
+  h.ui.isVisible = true
+  const down = h.fireKeydown('ArrowDown', {isComposing: true, keyCode: 229})
+  const up = h.fireKeydown('ArrowUp', {isComposing: true, keyCode: 229})
+  const enter = h.fireKeydown('Enter', {isComposing: true, keyCode: 229})
+  return [
+    down.defaultPrevented !== true && up.defaultPrevented !== true &&
+      enter.defaultPrevented !== true && h.ui.selectedIndex === 0 &&
+      h.ui.isVisible === true && h.opens.length === 0,
+    `prevented=${[down, up, enter].map((e) => e.defaultPrevented)} idx=${h.ui.selectedIndex} opens=${h.opens.length}`,
+  ]
+})
+
+await safeOkAsync('IME-10: compositionstart 取消在途防抖', async () => {
+  const h = searchUIHarness()
+  h.fireInput('pin')
+  h.fireComposition('compositionstart', 'pin')
+  await h.tick(500)
+  const queries = h.sent.filter((m) => m.action === 'SEARCH').map((m) => m.query)
+  return [
+    queries.length === 0 && h.ui.searchTimer === null,
+    `queries=${JSON.stringify(queries)} timer=${h.ui.searchTimer}`,
   ]
 })
 

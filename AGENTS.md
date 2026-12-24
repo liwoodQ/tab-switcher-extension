@@ -54,6 +54,7 @@ Chrome / Edge 的 Manifest V3 扩展，键盘驱动的**标签页切换器 + 全
   - **切换器同样有 commands 兜底**（`commands.switch-tabs`）：页面点击后焦点若进入 iframe，主 frame 的 content script 收不到 `keydown`，此时只有浏览器级 commands 能唤出。command 是瞬时事件、无 keydown/keyup 配对，只负责唤出；焦点拉回主 frame 后松开修饰键的 keyup 同样可达并触发切换，方向键/Enter/点击卡片照常工作，无需额外 command 路径处理。两条入口走 `tryToggleSwitcher()` 120ms 去重。若 Command+E 被浏览器保留无法绑定，需在 `chrome://extensions/shortcuts` 手动设。
   - `keydown` 与 command 对同一按键有 120ms 去重守卫（`SEARCH_TOGGLE_DEDUPE_MS` + `lastSearchToggleAt`），两条入口统一走 `tryToggleSearch()`，防止双重 toggle；`event.repeat` 直接忽略。
   - 搜索面板全局 Escape 统一在 `content.js:handleKeydown`（document capture）处理，不依赖 `#search-input` 焦点，也不在 `search-ui.js` 重复绑定；搜索面板无遮罩、切换器无过滤输入框。
+  - **IME 组合态防护**：中文拼音等输入法候选未确认时（`event.isComposing || event.keyCode === 229`，统一由 `Shared.isComposingEvent()` 判定），`content.js:handleKeydown` 入口直接短路（Esc 交还输入法取消候选词，不误关面板/切换器）；`search-ui.js` 维护 `isComposing` 状态机——`compositionstart` 置位并取消在途防抖，`compositionend` 复位并以 `input.value`（不读 `e.data`）经 `scheduleSearch()` 走同一 150ms 防抖，组合期 `input` 不发起 `SEARCH`、input `keydown` 不 `preventDefault` 也不 `executeAction()`；兼容 Chromium（`input` 先于 `compositionend`）与 WebKit（`compositionend` 先于最终 `input`）顺序；`show()`/`hide()` 复位组合态。
   - 受限页（`chrome://`、Web Store）不注入 content script，快捷键不生效。
   - 旧默认值（Option+` / Option+D）存储会被 `isLegacyDefault()` 判定为未自定义并迁移到新默认，用户自定义值不受影响。
 - **切换器数据源**：`GET_TABS` → `background.js` 的 `getAllTabs()` 按 `tab.lastAccessed`（Chrome 121+）倒序取 **最近 5 个**（`MAX_SWITCHER_TABS = 5`）；落锁发生在 `slice(0, 5)` 之前，对全部 tab 生效。`GET_ALL_TABS`（搜索面板初始列表）不过滤、保持全部标签页。切换器选中默认为当前 active 的下一项（MRU 第 2 项）。切换卡片标题优先取 `bookmarkTitle`（URL 命中书签时），否则取页面标题。搜索面板空查询初始列表 = 最近词 + 全部 tab，不足 6 条（`MIN_INITIAL_ITEMS = 6`）由后台按 `normalizeUrlForMatch()` 对已开 tab 去重后补最近 http(s) 历史。
@@ -76,6 +77,7 @@ Review 阶段的规则见 `CODING_STANDARDS.md`（渲染安全、异步数据流
 4. 设置页：录制快捷键 → 保存 → 重开页面确认生效；搜索引擎 `%s` 占位符可用。
 5. 搜索任意焦点按 Escape 关闭；切换器无过滤框，按住唤出/松开即切。
 6. 焦点在子 iframe 中时由 `Cmd+E`（Windows/Linux `Alt+E`）唤出切换器，确认 `e`/方向键移动、松开修饰键或 Enter 切换、Escape 取消均正常，且无焦点环残留。
+7. 中文拼音输入法：搜索框输入拼音期间不出现拼音搜索项、不触发 SEARCH；Enter 确认候选词仅让中文生效且不关面板，再按 Enter 用最终中文执行搜索并记入最近搜索词；Esc 取消候选词不关闭搜索面板/切换器；非 IME 下 Enter/方向键/Esc 行为不变。
 
 ## 7. 已知限制（非缺陷）
 
