@@ -1,6 +1,19 @@
 # 变更记录归档 — Tab Switcher & Search
 
-> v1.1.21 及更早版本。当前版本见仓库根 `CHANGELOG.md`。
+> v1.1.22 及更早版本。当前版本见仓库根 `CHANGELOG.md`。
+
+## 历史版本：v1.1.22（批次 B：固定常用 tab + 切换器过滤 + 最近搜索词 + 冲突检测，2026-12-19）
+
+- 原因：切换器只能按 MRU 展示，常用标签页位置不稳；5 个 tab 里找目标只能靠方向键；搜索记录无法复用上次搜索词；设置页两组快捷键可录成同一组合导致互抢。
+- 方案：
+  - NEW-03 固定常用 tab：`chrome.storage.sync` 新增 `favoriteTabUrls`（规范化 URL，去重、上限 10、最近固定排前）；`background.js` 新增 `getFavoriteUrls()`（对 sync 异常/无返回防御回 `[]`）与 `TOGGLE_FAVORITE` 消息；`getAllTabs()` 固定项在前、组内保持 MRU，总数仍 ≤ 5，返回对象新增 `favorite` 标记；`content.js` 卡片加星标 `.fav-pin`（点击 `stopPropagation()`，不误切 tab）。按 URL 语义存储，关闭 tab 不清理；只能固定切换器里的 tab。
+  - NEW-02 切换器过滤：`content.js` 新增 `allTabs` / `filterQuery`，`tabsList` 仍是当前渲染子集；`initOverlay()` 插入 `#switcher-filter`，`applyFilter()` 按标题（书签名优先）或 URL 同步过滤，`clampSelection()` 防越界；`keyup` 在过滤态抑制松开修饰键切换；`Escape` 先清过滤再关闭；空结果显示 `.tab-empty`。
+  - NEW-04 最近搜索词：`chrome.storage.session` 新增 `recentSearchTerms`（最新在前、忽略大小写去重、上限 10）；`saveRecentSearch()` 仅在真正提交网页搜索时写入；`loadInitialData()` 并行取 `GET_ALL_TABS` 与最近词，`recent-term` 项排在 tab 前；点击回填输入并重搜、提前 `return` 不关面板。
+  - NEW-01 录制冲突检测：`options.js` 录制时用 `Shared.shortcutsEqual()` 与另一组比较，冲突显示 `shortcutConflict` 并保留录制态；保存前再守一层，冲突走 `showStatus(..., true)` 不写 sync。
+  - i18n 新增 5 键：`favoriteToggle` / `switcherFilterPlaceholder` / `switcherNoMatch` / `searchAgain` / `shortcutConflict`（en/zh_CN 双写）。
+- 验证：`node check.mjs` **93/93** 通过（新增 16 条断言，覆盖固定排序与标记、TOGGLE_FAVORITE 增删归一化、sync 无返回防御、星标阻止冒泡、过滤同步 DOM/Enter/空结果/Escape/keyup 抑制、最近词去重上限/顺序/回填不关面板、录制与保存冲突；先补断言后改码，补断言阶段 77/93）。
+- 待用户手动验证：切换器点星标固定/取消且不误切、固定项排最前、关闭再开仍固定；输入过滤词后方向键/Enter/点击切到过滤后的正确 tab、松手不误切；搜索面板空查询显示最近词、点击回填重搜不关面板；设置页录制冲突提示与保存拦截；中英文新文案显示。
+- 版本归档：`v1.1.17` 按"仅保留最近 5 个版本"约定移入 `docs/CHANGELOG-archive.md`。
 
 ## 历史版本：v1.1.21（批次 A：共享脚本抽取 + 8 项体验/健壮性修复，2026-12-19）
 

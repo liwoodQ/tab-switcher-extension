@@ -132,6 +132,8 @@ const removedTabIds = new Set()
 
 // 切换条最多展示的标签页数量（固定项优先，其余按最近访问排序）
 const MAX_SWITCHER_TABS = 5
+// 搜索面板空查询初始列表最少条数（最近词 + 已开 tab + 最近历史，对应 6 行列表高度）
+const MIN_INITIAL_ITEMS = 6
 const FAVORITE_KEY = 'favoriteTabUrls'
 const MAX_FAVORITES = 10
 
@@ -460,6 +462,34 @@ function normalizeUrlForMatch(url) {
   }
 }
 
+/**
+ * 空查询初始列表补位：按最近访问历史取 needed 条 http(s) 记录。
+ * 以 normalizeUrlForMatch() 对已开 tab 及历史项自身去重；权限被拒或 API 不可用时静默降级为空数组。
+ * 返回原始 HistoryItem，不附加 bookmarkTitle（历史项与书签项行为区分）。
+ */
+async function getRecentHistory(tabs, needed) {
+  const existing = new Set(tabs.map((t) => normalizeUrlForMatch(t?.url || '')).filter(Boolean))
+  const maxResults = Math.min(30, Math.max(10, needed * 3))
+  try {
+    if (!chrome.history?.search) return []
+    // text: '' 使 chrome.history.search 按 lastVisitTime 倒序返回最近历史，无需额外排序
+    const rows = await chrome.history.search({text: '', maxResults})
+    const seen = new Set()
+    const picked = []
+    for (const h of rows || []) {
+      if (typeof h?.url !== 'string' || !/^https?:\/\//i.test(h.url)) continue
+      const key = normalizeUrlForMatch(h.url)
+      if (!key || existing.has(key) || seen.has(key)) continue
+      seen.add(key)
+      picked.push(h)
+      if (picked.length >= needed) break
+    }
+    return picked
+  } catch {
+    return []
+  }
+}
+
 /** 激活指定标签页：若在其他窗口则同时聚焦该窗口。cb(err) 可选，回传 tabs.update 的真实结果 */
 function activateTab(tabId, cb) {
   let settled = false
@@ -516,11 +546,16 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     return true // 保持消息通道开启以进行异步响应
   }
 
-  // 获取所有标签页 (用于搜索初始化)：附带书签名，与切换器/搜索结果一致
+  // 获取所有标签页 (用于搜索初始化)：附带书签名，与切换器/搜索结果一致；
+  // 请求带 recentCount 时，若不足 MIN_INITIAL_ITEMS 条则按 URL 去重补最近历史
   if (request.action === 'GET_ALL_TABS') {
     chrome.tabs.query({}, (tabs) => {
-      decorateTabsWithBookmarkTitles(tabs).then((decorated) => {
-        sendResponse({tabs: decorated})
+      decorateTabsWithBookmarkTitles(tabs).then(async (decorated) => {
+        const recentCount = Number.isFinite(request.recentCount)
+          ? Math.max(0, Math.floor(request.recentCount)) : null
+        const needed = recentCount === null ? 0 : Math.max(0, MIN_INITIAL_ITEMS - recentCount - decorated.length)
+        const history = needed > 0 ? await getRecentHistory(decorated, needed) : []
+        sendResponse({tabs: decorated, history})
       })
     })
     return true

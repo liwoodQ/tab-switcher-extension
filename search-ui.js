@@ -9,6 +9,8 @@ const DEFAULT_SEARCH_ENGINE_URL = 'https://www.google.com/search?q=%s'
 // 最近搜索词：storage.session，浏览器关闭自动清空；最新在前，上限 10
 const RECENT_SEARCH_KEY = 'recentSearchTerms'
 const RECENT_SEARCH_MAX = 10
+// 空查询初始列表最少展示条数（最近词 + 全部 tab + 最近历史，对应 6 行列表高度）
+const MIN_INITIAL_ITEMS = 6
 
 // 常用浏览器内置页面（chrome:// 地址；分支浏览器直开失败时由 aliasInternalUrl 按前缀重试）
 const INTERNAL_PAGES = [
@@ -101,7 +103,10 @@ class SearchUI {
     // 输入事件：150ms 防抖，避免每个字符都触发 tabs/bookmarks/history 三次查询
     this.input.addEventListener('input', (e) => {
       const query = e.target.value
-      if (this.searchTimer) clearTimeout(this.searchTimer)
+      if (this.searchTimer) {
+        clearTimeout(this.searchTimer)
+        this.searchTimer = null
+      }
       if (!query) {
         this.handleSearch(query)
         return
@@ -148,6 +153,8 @@ class SearchUI {
       clearTimeout(this.searchTimer)
       this.searchTimer = null
     }
+    // 使隐藏后在途的 INIT / SEARCH 响应失效，不触发 renderList
+    this.searchRequestId++
     // 聚焦回主页面
     window.focus()
   }
@@ -163,29 +170,42 @@ class SearchUI {
   async loadInitialData() {
     // 递增请求号，使在途的旧 SEARCH / 最近词响应失效
     const requestId = ++this.searchRequestId
-    const [tabResponse, sessionResponse] = await Promise.all([
-      new Promise((resolve) => chrome.runtime.sendMessage({action: 'GET_ALL_TABS'}, resolve)),
-      chrome.storage.session.get(RECENT_SEARCH_KEY).catch(() => ({})),
-    ])
-    if (requestId !== this.searchRequestId || !tabResponse) return
+    let sessionResponse
+    try {
+      sessionResponse = await chrome.storage.session.get(RECENT_SEARCH_KEY)
+    } catch {
+      sessionResponse = {}
+    }
+    if (requestId !== this.searchRequestId) return
     const stored = (sessionResponse && sessionResponse[RECENT_SEARCH_KEY]) || []
     const recent = Array.isArray(stored) ? stored : []
+    const validTerms = recent.filter((term) => typeof term === 'string' && term.trim())
+    const tabResponse = await new Promise((resolve) =>
+      chrome.runtime.sendMessage({action: 'GET_ALL_TABS', recentCount: validTerms.length}, resolve))
+    if (requestId !== this.searchRequestId || !tabResponse) return
     const tabs = Array.isArray(tabResponse.tabs) ? tabResponse.tabs : []
+    const history = Array.isArray(tabResponse.history) ? tabResponse.history : []
+    const needHistory = Math.max(0, MIN_INITIAL_ITEMS - validTerms.length - tabs.length)
     this.renderList([
-      ...recent
-        .filter((term) => typeof term === 'string' && term.trim())
-        .map((term) => ({
-          type: 'recent-term',
-          title: term,
-          url: term,
-          favIconUrl: this.getHistoryIcon(),
-        })),
+      ...validTerms.map((term) => ({
+        type: 'recent-term',
+        title: term,
+        url: term,
+        favIconUrl: this.getHistoryIcon(),
+      })),
       ...tabs.map((tab) => ({
         type: 'tab',
         id: tab.id,
         title: tab.bookmarkTitle || tab.title,
         url: tab.url,
         favIconUrl: tab.favIconUrl,
+      })),
+      ...history.slice(0, needHistory).map((h) => ({
+        type: 'history',
+        id: h.id,
+        title: h.title || h.url,
+        url: h.url,
+        favIconUrl: this.getFaviconUrl(h.url),
       })),
     ])
   }

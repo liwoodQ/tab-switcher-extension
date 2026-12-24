@@ -35,7 +35,7 @@ Chrome / Edge 的 Manifest V3 扩展，键盘驱动的**标签页切换器 + 全
   | action | 返回 | 用途 |
   |---|---|---|
   | `GET_TABS` | `{tabs}`（含 screenshot 缩略图、favicon、active、`bookmarkTitle`） | 打开切换器 |
-  | `GET_ALL_TABS` | `{tabs}` | 搜索面板初始数据（tab 附带 `bookmarkTitle`） |
+  | `GET_ALL_TABS` | `{tabs, history}` | 搜索面板初始数据（tab 附带 `bookmarkTitle`；请求带 `recentCount`，不足 6 条时按规范化 URL 去重补最近历史） |
   | `SEARCH` | `{tabs, bookmarks, history}` 各最多 5 条 | 综合搜索，URL 去重；tab 匹配含锁定书签名，tab 附带 `bookmarkTitle` |
   | `SWITCH_TAB` | `{success}`（真实反映切换结果，依据 `chrome.tabs.update` 的 `lastError`） | 切 tab，跨窗口时聚焦窗口（走 `activateTab()`，无效 tabId 返回 `false`） |
   | `SWITCH_OR_OPEN_URL` | `{switched, opened}` | 书签与历史记录结果共用：按 `normalizeUrlForMatch()` 匹配已打开 tab，命中则切换，否则新建；书签项可附 `bookmarkTitle` 作为显式 provenance 落锁；用户手输 url 项仍走 `window.open` |
@@ -56,7 +56,7 @@ Chrome / Edge 的 Manifest V3 扩展，键盘驱动的**标签页切换器 + 全
   - 搜索面板全局 Escape 统一在 `content.js:handleKeydown`（document capture）处理，不依赖 `#search-input` 焦点，也不在 `search-ui.js` 重复绑定；搜索面板无遮罩、切换器无过滤输入框。
   - 受限页（`chrome://`、Web Store）不注入 content script，快捷键不生效。
   - 旧默认值（Option+` / Option+D）存储会被 `isLegacyDefault()` 判定为未自定义并迁移到新默认，用户自定义值不受影响。
-- **切换器数据源**：`GET_TABS` → `background.js` 的 `getAllTabs()` 按 `tab.lastAccessed`（Chrome 121+）倒序取 **最近 5 个**（`MAX_SWITCHER_TABS = 5`）；落锁发生在 `slice(0, 5)` 之前，对全部 tab 生效。`GET_ALL_TABS`（搜索面板初始列表）不过滤、保持全部标签页。切换器选中默认为当前 active 的下一项（MRU 第 2 项）。切换卡片标题优先取 `bookmarkTitle`（URL 命中书签时），否则取页面标题。
+- **切换器数据源**：`GET_TABS` → `background.js` 的 `getAllTabs()` 按 `tab.lastAccessed`（Chrome 121+）倒序取 **最近 5 个**（`MAX_SWITCHER_TABS = 5`）；落锁发生在 `slice(0, 5)` 之前，对全部 tab 生效。`GET_ALL_TABS`（搜索面板初始列表）不过滤、保持全部标签页。切换器选中默认为当前 active 的下一项（MRU 第 2 项）。切换卡片标题优先取 `bookmarkTitle`（URL 命中书签时），否则取页面标题。搜索面板空查询初始列表 = 最近词 + 全部 tab，不足 6 条（`MIN_INITIAL_ITEMS = 6`）由后台按 `normalizeUrlForMatch()` 对已开 tab 去重后补最近 http(s) 历史。
 - **书签映射**：`background.js` 的 `getBookmarkTitleMap()` 用 `chrome.bookmarks.getTree()` 递归建 `规范化 URL → 书签名称`（同名键取首次出现）。匹配键 `bookmarkKey()` 仅对 http(s) 生效：协议/host 小写、去路径末尾斜杠（根路径除外），**保留 query 与 hash**；`lookupBookmarkTitle()` 先精确匹配，含 `#` 时再退到去 hash 基键（兼容 hash 路由二次跳转），**绝不按 origin 兜底**（同域名多书签会串名）。Vivaldi 等 Chromium 分支的 `Bookmarks` 文件（`~/Library/Application Support/Vivaldi/Default/Bookmarks`，标准 Chromium JSON）由 API 读取，扩展**不能直接读本地文件**。搜索结果右侧的 `source-badge` 对 bookmark/history 项常驻显示来源图标（独立于 hover 才显的 action 提示）。
 - **书签名锁定**：`chrome.storage.session` 的 `TAB_BOOKMARK_KEY`（`tabId → 书签名`）一旦落锁，该 tab 的 URL/标题再变也保持锁定名。三条落锁入口：① **显式 provenance**——`search-ui.js` 点书签项发 `SWITCH_OR_OPEN_URL` 时附 `bookmarkTitle`，后台在 `sendResponse` 前用 `pinBookmarkTitle()` 落锁（可纠正旧锁），覆盖 SPA 立即改 pathname 的场景；② **规范化自动落锁**——`chrome.tabs.onCreated` / `onUpdated`（`changeInfo.url` 或 `status:'complete'`）按 `autoPinByBookmarkUrl()` 批量落锁；③ **查询侧补齐**——`GET_TABS` / `GET_ALL_TABS` / `SEARCH` 在切片或返回前调用同一 helper，保证第 6 名及以后与搜索侧也落锁。自动落锁**不覆盖已有锁**，已锁定 tab 短路不读书签树；所有读写经 `withPinned()` 串行化读-改-写防并发丢锁/复活；**仅 `chrome.tabs.onRemoved` 时清除**。用 `storage.session` 而非内存 Map，是为了 MV3 worker 休眠重启不丢、浏览器关闭自动清空。
 - **内置地址直开**：搜索词符合 `scheme://...`（非 http/https）或 `about:xxx` 时生成 `internal-url` 项 → `executeAction` 发 `OPEN_URL` → `background.js` 用 `chrome.tabs.create` 打开（页面 `window.open` 打不开特权页）。`javascript:/data:/file:/blob:/vbscript:/filesystem:` 在 content 与 background 双侧拒绝。直开失败时 `aliasInternalUrl()` 按 UA 猜分支前缀（Edg→edge、OPR→opera、Quark→quark、Vivaldi→vivaldi、YaBrowser→browser）重试一次。**Chromium 无 API 枚举或读取浏览器私有 scheme 表**，前缀映射仅启发式。
@@ -71,7 +71,7 @@ Review 阶段的规则见 `CODING_STANDARDS.md`（渲染安全、异步数据流
 ## 6. 改动后检查清单（UI 交互，自动断言之外）
 
 1. 切换器：快捷键唤出 → 方向键选 → 松开修饰键 / 按 `Enter` / 点击卡片切 tab，`Escape` 取消。
-2. 搜索：空查询列出 tab；输入后按标签/书签/ history/联网分组出现；方向键 + Enter 执行。
+2. 搜索：空查询列出最近词 + 全部 tab，不足 6 条补最近历史；输入后按标签/书签/ history/联网分组出现；方向键 + Enter 执行。
 3. 两套 UI 互斥：切换器显示时按搜索键应只剩搜索面板，反向同理；`Alt+D` 连按仍只切换一次（120ms 去重）。
 4. 设置页：录制快捷键 → 保存 → 重开页面确认生效；搜索引擎 `%s` 占位符可用。
 5. 搜索任意焦点按 Escape 关闭；切换器无过滤框，按住唤出/松开即切。

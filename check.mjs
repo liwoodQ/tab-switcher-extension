@@ -109,17 +109,23 @@ const document = {
   hidden: false,
   body: {appendChild() {}},
 }
-const ctx = vm.createContext({
+// background.js 运行在 service worker，content.js/search-ui.js 运行在页面隔离世界：
+// 分两个沙箱加载，避免同名顶层常量（如 MIN_INITIAL_ITEMS）在合并沙箱里误报重复声明
+const ctxOptions = {
   chrome, document, console,
   window: {focus() {}, addEventListener() {}, open: (...args) => openCalls.push(args)},
   navigator: {platform: 'Win32', userAgent: 'Mozilla/5.0 Chrome/120 Safari/537.36'},
   URL, Map, Set, Promise, Object, Array, JSON, String, Number, Date, Math, RegExp, Error,
   setTimeout, clearTimeout,
-})
+}
+const ctx = vm.createContext({...ctxOptions})
+const bgCtx = vm.createContext({...ctxOptions})
 let loaded = true
-for (const f of ['shared.js', 'background.js', 'content.js', 'search-ui.js']) {
+for (const [f, sandbox] of [
+  ['shared.js', ctx], ['content.js', ctx], ['search-ui.js', ctx], ['background.js', bgCtx],
+]) {
   try {
-    vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8'), ctx, {filename: f})
+    vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8'), sandbox, {filename: f})
   } catch (e) {
     ok(`vm load: ${f}`, false, e.message)
     loaded = false
@@ -129,6 +135,7 @@ ok('vm 加载真实源码', loaded)
 
 // 从沙箱取函数（顶层 class 需 runInContext 取值）
 const get = (expr) => vm.runInContext(expr, ctx)
+const bgGet = (expr) => vm.runInContext(expr, bgCtx)
 let SearchUI = null
 try { SearchUI = get('SearchUI') } catch { /* noop */ }
 
@@ -243,7 +250,7 @@ if (SearchUI) {
 
 // ---- 7. normalizeUrlForMatch（抓误切：query 不同不应匹配）----
 if (loaded) {
-  const norm = get('normalizeUrlForMatch')
+  const norm = bgGet('normalizeUrlForMatch')
   const pairs = [
     ['https://meoo.com/#/a', 'https://meoo.com/', true],
     ['https://MEOO.com/', 'https://meoo.com', true],
@@ -884,18 +891,52 @@ safeOk('FUNC-08: event.repeat 不触发切换/搜索', () => {
   return [calls === 0 && h.run('isOverlayVisible') === false, `calls=${calls}`]
 })
 
-/** search-ui.js 沙箱：可观测 document 监听与搜索请求 */
-const searchUIHarness = ({tabs = [], recentTerms = []} = {}) => {
+/** search-ui.js 沙箱：可观测 document 监听、搜索请求与可控防抖定时器 */
+const searchUIHarness = ({
+  tabs = [], recentTerms = [], history = [], holdGetAllTabs = false, holdSearch = false,
+} = {}) => {
   const root = makeEl('div')
   const sent = []
   const opens = []
   const sessionStore = {recentSearchTerms: recentTerms.slice()}
   const documentListeners = {}
+  const pendingGetAllTabs = []
+  const pendingSearch = []
+  let timers = []
+  let nextTimerId = 1
+  const fakeSetTimeout = (fn, delay) => {
+    const id = nextTimerId++
+    timers.push({id, at: Date.now() + (Number(delay) || 0), fn})
+    return id
+  }
+  const fakeClearTimeout = (id) => { timers = timers.filter((t) => t.id !== id) }
+  const tick = async (ms = 0) => {
+    const target = Date.now() + ms
+    for (;;) {
+      const due = timers.filter((t) => t.at <= target).sort((a, b) => a.at - b.at || a.id - b.id)[0]
+      if (!due) break
+      timers = timers.filter((t) => t !== due)
+      due.fn()
+      await Promise.resolve()
+    }
+  }
+  const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve() }
   const chromeMock = {
     id: 'fake',
     runtime: {
-      getURL: (p) => `chrome-extension://fake/${p}`,
-      sendMessage: (msg, cb) => { sent.push(msg); if (cb) cb({tabs: tabs.slice()}) },
+      getURL: (p) => `chrome-extension://fake/${String(p).replace(/^\//, '')}`,
+      sendMessage: (msg, cb) => {
+        sent.push(msg)
+        if (msg.action === 'GET_ALL_TABS') {
+          const response = {tabs: tabs.slice(), history: history.slice()}
+          if (holdGetAllTabs) pendingGetAllTabs.push(cb)
+          else if (cb) cb(response)
+        } else if (msg.action === 'SEARCH') {
+          const response = {tabs: tabs.slice(), bookmarks: [], history: []}
+          if (holdSearch) pendingSearch.push(cb)
+          else if (cb) cb(response)
+        } else if (cb) cb({})
+      },
       onMessage: {addListener() {}},
     },
     i18n: {getMessage: (k) => k, getUILanguage: () => 'en'},
@@ -917,14 +958,23 @@ const searchUIHarness = ({tabs = [], recentTerms = []} = {}) => {
     window: {focus() {}, open: (...args) => opens.push(args), addEventListener() {}},
     navigator: {platform: 'Win32', userAgent: 'Chrome/120', language: 'en'},
     URL, Map, Set, Promise, Object, Array, JSON, String, Number, Date, Math, RegExp, Error,
-    setTimeout, clearTimeout,
+    setTimeout: fakeSetTimeout, clearTimeout: fakeClearTimeout,
   })
   vm.runInContext(SRC_SHARED, c, {filename: 'shared.js(test)'})
   vm.runInContext(SRC_SEARCH_UI, c, {filename: 'search-ui.js(test)'})
   const ui = vm.runInContext('new SearchUI(document.body)', c)
   return {
-    root, ui, sent, opens, sessionStore, documentListeners,
+    root, ui, sent, opens, sessionStore, documentListeners, flush, tick,
     fireDocument: (type, ev) => (documentListeners[type] || []).forEach((fn) => fn(ev)),
+    fireInput: (value) => (ui.input.listeners.input || []).forEach((fn) => fn({target: {value}})),
+    releaseGetAllTabs: (response = {tabs: tabs.slice(), history: history.slice()}) => {
+      const cb = pendingGetAllTabs.shift()
+      if (cb) cb(response)
+    },
+    releaseSearch: (response = {tabs: tabs.slice(), bookmarks: [], history: []}) => {
+      const cb = pendingSearch.shift()
+      if (cb) cb(response)
+    },
   }
 }
 
@@ -1048,6 +1098,7 @@ const SRC_AGENTS = fs.readFileSync(path.join(ROOT, 'AGENTS.md'), 'utf8')
 const backgroundHarness = ({
   tabs = [], favorites = [], brokenSyncGet = false, bookmarkNodes = [],
   captureResult, captureError, captureHook, holdCapture = false,
+  historyItems = [], historyError = null,
 } = {}) => {
   let onMessage = null
   let onCreated = null
@@ -1065,6 +1116,7 @@ const backgroundHarness = ({
     onCommand: {addListener() {}}, sendMessage() {}, getURL: (p) => p,
   }
   const captureCalls = []
+  const historyCalls = []
   const captureCfg = {result: captureResult, error: captureError, hook: captureHook, hold: holdCapture}
   let releasePendingCapture = null
   const releaseCapture = () => {
@@ -1169,7 +1221,12 @@ const backgroundHarness = ({
     },
     windows: {WINDOW_ID_CURRENT: 1, update() {}},
     bookmarks: {getTree: (cb) => cb && cb(bookmarkNodes), search: () => Promise.resolve([])},
-    history: {search: () => Promise.resolve([])},
+    history: {
+      search: (q) => {
+        historyCalls.push(q)
+        return historyError ? Promise.reject(historyError) : Promise.resolve(historyItems.map((h) => ({...h})))
+      },
+    },
     i18n: {getMessage: (k) => k},
   }
   let context = null
@@ -1186,7 +1243,7 @@ const backgroundHarness = ({
   install()
   const whitebox = (name) => vm.runInContext(`typeof ${name} === 'function' ? ${name} : null`, context)
   const handle = {
-    store, sessionStore, liveTabs, captureCalls, captureCfg,
+    store, sessionStore, liveTabs, captureCalls, captureCfg, historyCalls,
     ask: (request) => new Promise((resolve) => {
       // 未实现的 action 不回包时也要收敛，避免红阶段 top-level await 挂住（用外层真实定时器）
       const timer = setTimeout(() => resolve(undefined), 50)
@@ -1589,6 +1646,168 @@ safeOk('NEW-04: 最近词项不显示 URL 行、不加来源徽标', () =>
   SRC_SEARCH_UI.includes("item.type !== 'recent-term'") &&
   /item\.type === 'recent-term'[\s\S]{0,120}searchAgain/.test(SRC_SEARCH_UI) &&
   !/item\.type === 'bookmark' \|\| item\.type === 'recent-term'/.test(SRC_SEARCH_UI))
+
+// ---- INIT：空查询不足 6 条时按最近历史补齐（MIN_INITIAL_ITEMS = 6）----
+const initHistory = (n) => Array.from({length: n}, (_, i) => ({
+  id: i + 1, title: `H${i + 1}`, url: `https://h${i + 1}.com/`,
+}))
+
+await safeOkAsync('INIT-01: 空查询不足 6 条时补最近历史到 6 条并带 recentCount', async () => {
+  const h = searchUIHarness({
+    tabs: [{id: 7, title: 'Tab7', url: 'https://t.com'}],
+    recentTerms: ['Foo', 'Bar'],
+    history: initHistory(5),
+  })
+  await h.ui.loadInitialData()
+  const types = h.ui.items.map((i) => i.type).join(',')
+  const msg = h.sent.find((m) => m.action === 'GET_ALL_TABS')
+  return [
+    h.ui.items.length === 6 &&
+    types === 'recent-term,recent-term,tab,history,history,history' &&
+    msg?.recentCount === 2,
+    `types=${types} sent=${JSON.stringify(msg)}`,
+  ]
+})
+
+await safeOkAsync('INIT-02: 后台按规范化 URL 对已开 tab 与历史去重且仅取 http(s)', async () => {
+  const bg = backgroundHarness({
+    tabs: [{id: 1, url: 'https://Example.com/a/', title: 'A'}],
+    historyItems: [
+      {id: 1, url: 'https://example.com/a#sec'},
+      {id: 2, url: 'https://example.com/a?x=1'},
+      {id: 3, url: 'https://other.com/'},
+      {id: 4, url: 'https://other.com/#frag'},
+      {id: 5, url: 'file:///tmp/x'},
+      {id: 6, url: 'chrome://settings'},
+      {id: 7, url: 'https://third.com/'},
+    ],
+  })
+  const r = await bg.ask({action: 'GET_ALL_TABS', recentCount: 2})
+  const urls = (r?.history || []).map((h) => h.url)
+  const q = bg.historyCalls[0]
+  return [
+    urls.join(',') === 'https://example.com/a?x=1,https://other.com/,https://third.com/' &&
+    q?.text === '' && q?.maxResults <= 30,
+    `urls=${JSON.stringify(urls)} calls=${JSON.stringify(bg.historyCalls)}`,
+  ]
+})
+
+await safeOkAsync('INIT-03: 初始列表已满 6 条时不查历史', async () => {
+  const h = searchUIHarness({
+    tabs: Array.from({length: 3}, (_, i) => ({id: i + 1, title: `T${i}`, url: `https://t${i}.com`})),
+    recentTerms: ['a', 'b', 'c'],
+    history: initHistory(5),
+  })
+  await h.ui.loadInitialData()
+  const types = h.ui.items.map((i) => i.type).join(',')
+  const bg = backgroundHarness({
+    tabs: Array.from({length: 3}, (_, i) => ({id: i + 1, title: `T${i}`, url: `https://t${i}.com`})),
+    historyItems: initHistory(5),
+  })
+  await bg.ask({action: 'GET_ALL_TABS', recentCount: 3})
+  return [
+    h.ui.items.length === 6 && !types.includes('history') && bg.historyCalls.length === 0,
+    `types=${types} historyCalls=${bg.historyCalls.length}`,
+  ]
+})
+
+await safeOkAsync('INIT-04: 补齐的历史项字段完整且不带 bookmarkTitle', async () => {
+  const h = searchUIHarness({
+    tabs: [{id: 7, title: 'Tab7', url: 'https://t.com'}],
+    recentTerms: ['Foo', 'Bar'],
+    history: initHistory(5),
+  })
+  await h.ui.loadInitialData()
+  const item = h.ui.items[3]
+  h.sent.length = 0
+  h.ui.isVisible = true
+  h.ui.selectedIndex = 3
+  h.ui.executeAction()
+  const msg = h.sent.find((m) => m.action === 'SWITCH_OR_OPEN_URL')
+  return [
+    item?.type === 'history' && item.id != null && !!item.title && !!item.url &&
+    !('bookmarkTitle' in item) &&
+    typeof item.favIconUrl === 'string' &&
+    item.favIconUrl.startsWith('chrome-extension://fake/_favicon/') &&
+    !!msg && !('bookmarkTitle' in msg),
+    `item=${JSON.stringify(item)} msg=${JSON.stringify(msg)}`,
+  ]
+})
+
+await safeOkAsync('INIT-05: 隐藏后旧 GET_ALL_TABS 响应不覆盖新列表', async () => {
+  const h = searchUIHarness({holdGetAllTabs: true})
+  h.ui.show()
+  await h.flush()
+  h.ui.hide()
+  h.ui.show()
+  await h.flush()
+  h.releaseGetAllTabs({
+    tabs: [{id: 91, title: 'OldTab', url: 'https://old.com'}],
+    history: [{id: 91, title: 'OldHist', url: 'https://oldh.com'}],
+  })
+  h.releaseGetAllTabs({
+    tabs: [{id: 92, title: 'NewTab', url: 'https://new.com'}],
+    history: [{id: 92, title: 'NewHist', url: 'https://newh.com'}],
+  })
+  await h.flush()
+  const urls = h.ui.items.map((i) => i.url).join(',')
+  return [
+    urls === 'https://new.com,https://newh.com' && h.ui.items.length === 2,
+    `urls=${urls}`,
+  ]
+})
+
+await safeOkAsync('INIT-06: 清空输入后旧 SEARCH 响应不覆盖初始列表', async () => {
+  const h = searchUIHarness({
+    tabs: [{id: 7, title: 'Tab7', url: 'https://t.com'}],
+    recentTerms: ['Foo'],
+    history: initHistory(4),
+    holdSearch: true,
+  })
+  h.fireInput('foo')
+  await h.tick(150)
+  h.fireInput('')
+  await h.flush()
+  const initial = h.ui.items.map((i) => i.type).join(',')
+  h.releaseSearch({tabs: [{id: 99, title: 'Old', url: 'https://old.com'}], bookmarks: [], history: []})
+  await h.flush()
+  const after = h.ui.items.map((i) => i.type).join(',')
+  return [
+    h.sent.some((m) => m.action === 'SEARCH' && m.query === 'foo') &&
+    initial === 'recent-term,tab,history,history,history,history' && after === initial,
+    `initial=${initial} after=${after}`,
+  ]
+})
+
+await safeOkAsync('INIT-07: 历史权限被拒时降级返回完整 tabs 且 history 为空', async () => {
+  let unhandled = 0
+  const onUnhandled = () => { unhandled++ }
+  process.on('unhandledRejection', onUnhandled)
+  try {
+    const bg = backgroundHarness({
+      tabs: [{id: 1, title: 'A', url: 'https://a.com'}],
+      historyError: new Error('denied'),
+    })
+    const r = await bg.ask({action: 'GET_ALL_TABS', recentCount: 1})
+    await new Promise((resolve) => setImmediate(resolve))
+    return [
+      r?.tabs?.length === 1 && Array.isArray(r.history) && r.history.length === 0 && unhandled === 0,
+      `tabs=${r?.tabs?.length} history=${JSON.stringify(r?.history)} unhandled=${unhandled}`,
+    ]
+  } finally {
+    process.off('unhandledRejection', onUnhandled)
+  }
+})
+
+safeOk('INIT-08: MIN_INITIAL_ITEMS 常量与 AGENTS.md 协议一致', () => {
+  const row = SRC_AGENTS.split('\n').find((l) => l.includes('`GET_ALL_TABS`'))
+  return [
+    SRC_BACKGROUND.includes('MIN_INITIAL_ITEMS = 6') &&
+    SRC_SEARCH_UI.includes('MIN_INITIAL_ITEMS = 6') &&
+    !!row && row.includes('recentCount') && row.includes('history'),
+    `row=${row || 'missing'}`,
+  ]
+})
 
 safeOk('NEW-01: 录制检测到冲突时保留录制态且不改另一快捷键', () => {
   const h = optionsHarness()
